@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 浏览页面：顶部工具条（后退 / 网址 / 三个点） + 网页区 + 悬浮球 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/browser_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/white">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <!--
+          顶部工具条：替代系统状态栏的位置。
+          左边后退、中间是当前网址（可以直接改）、右边是三个点菜单。
+        -->
+        <LinearLayout
+            android:id="@+id/top_bar"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="@color/bg"
+            android:elevation="3dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="2dp">
+
+            <!-- 后退键：网页还能后退就后退，退无可退就关掉浏览页 -->
+            <ImageView
+                android:id="@+id/btn_top_back"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="后退"
+                android:padding="9dp"
+                android:src="@drawable/ic_arrow_back" />
+
+            <!-- 首页键：浏览网页时一键返回搜索首页 -->
+            <ImageView
+                android:id="@+id/btn_top_home"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="返回首页"
+                android:padding="9dp"
+                android:src="@drawable/ic_home" />
+
+            <!-- 网址框：显示当前网址，点一下就能改，按回车直接打开 -->
+            <EditText
+                android:id="@+id/et_url"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_input"
+                android:ellipsize="end"
+                android:hint="输入网址"
+                android:imeOptions="actionGo"
+                android:inputType="textUri"
+                android:maxLines="1"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:selectAllOnFocus="true"
+                android:textColor="@color/text"
+                android:textColorHint="@color/hint"
+                android:textSize="13sp" />
+
+            <!-- 三个点：打开浏览菜单（后退 / 前进 / 刷新 / 切换电脑版 / 设为快捷入口） -->
+            <TextView
+                android:id="@+id/btn_top_menu"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="更多菜单"
+                android:gravity="center"
+                android:text="⋮"
+                android:textColor="@color/text"
+                android:textSize="19sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- 加载进度条：贴在工具条下方，网页加载时显示 -->
+        <ProgressBar
+            android:id="@+id/progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="2dp"
+            android:max="100"
+            android:progressTint="@color/primary"
+            android:visibility="gone" />
+
+        <!-- 网页区和错误提示页叠在一起，谁显示谁在上面 -->
+        <FrameLayout
+            android:id="@+id/browser_content"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <WebView
+                android:id="@+id/webview"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <!-- 自定义的"网页打不开"页面，替代 WebView 自带的错误页 -->
+            <FrameLayout
+                android:id="@+id/error_panel"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@color/white"
+                android:clickable="true"
+                android:focusable="true"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:padding="32dp">
+
+                    <TextView
+                        android:layout_width="64dp"
+                        android:layout_height="64dp"
+                        android:background="@drawable/bg_avatar"
+                        android:gravity="center"
+                        android:text="!"
+                        android:textColor="@color/white"
+                        android:textSize="28sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:text="网页打不开"
+                        android:textColor="@color/text"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tv_error_desc"
+                        android:layout_width="260dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:gravity="center"
+                        android:lineSpacingExtra="3dp"
+                        android:textColor="@color/sub"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/btn_retry"
+                        android:layout_width="wrap_content"
+                        android:layout_height="44dp"
+                        android:layout_marginTop="22dp"
+                        android:background="@drawable/bg_search_btn"
+                        android:gravity="center"
+                        android:paddingStart="30dp"
+                        android:paddingEnd="30dp"
+                        android:text="重新加载"
+                        android:textColor="@color/white"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <!--
+              悬浮球按钮：浮在网页上，可以拖动、吸附靠边。
+              放在网页区里面，这样它的坐标和网页区完全对齐，
+              拖动和吸附的边界计算不会偏。
+            -->
+            <TextView
+                android:id="@+id/btn_float"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_gravity="top|start"
+                android:background="@drawable/bg_float_btn_selector"
+                android:contentDescription="更多菜单"
+                android:elevation="6dp"
+                android:gravity="center"
+                android:text="⋮"
+                android:textColor="@color/white"
+                android:textSize="17sp"
+                android:textStyle="bold"
+                android:visibility="invisible" />
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>

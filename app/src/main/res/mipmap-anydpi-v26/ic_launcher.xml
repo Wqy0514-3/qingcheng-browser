@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  安卓 8.0 以上的自适应图标：
+  背景是青瓷蓝绿渐变，前景是白色地球 + 珊瑚橙圆点。
+  系统会把这一层裁成圆形、方形等不同形状，所以内容都放在中间安全区内。
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_launcher_bg" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>

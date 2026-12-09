@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  自定义 id 资源。
+  用来记住控件"原本的高度 / 内边距"，
+  这样系统通知栏尺寸变化时可以重新计算，而不会一次次累加越撑越大。
+-->
+<resources>
+    <!-- 记住控件原本的固定高度（像素） -->
+    <item name="tag_original_height" type="id" />
+    <!-- 记住控件原本的上内边距（像素） -->
+    <item name="tag_original_padding" type="id" />
+</resources>

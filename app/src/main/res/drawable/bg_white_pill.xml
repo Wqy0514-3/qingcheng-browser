@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主色区上的半透明白胶囊（快捷入口 / 更多按钮） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/white_18" />
+    <corners android:radius="24dp" />
+</shape>

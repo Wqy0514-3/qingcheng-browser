@@ -1,0 +1,41 @@
+// app 模块的构建脚本
+plugins {
+    id 'com.android.application'   // 声明这是一个安卓应用模块
+}
+
+android {
+    namespace 'com.qingcheng.browser'   // 代码包名（决定 R 类的位置）
+    compileSdk 34                        // 编译时使用的 Android SDK 版本
+
+    defaultConfig {
+        applicationId "com.qingcheng.browser"  // 应用唯一标识，装到手机上就是这个 ID
+        minSdk 24                             // 最低支持 Android 7.0，覆盖面最广
+        targetSdk 34                          // 目标版本
+        versionCode 63                        // 版本号（整数，升级时必须变大）
+        versionName "1.0.35"                  // 显示给用户看的版本名
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false                       // 关闭代码混淆，保证安装包行为稳定
+            signingConfig signingConfigs.debug        // 用调试证书签名，方便直接安装测试
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17   // Java 源码按 17 编译
+        targetCompatibility JavaVersion.VERSION_17   // 生成的字节码也按 17
+        encoding = "UTF-8"                           // 关键：不指定的话中文注释和文字会被编译成乱码
+    }
+}
+
+dependencies {
+    // 统一 Kotlin 标准库的版本。不统一的话，不同依赖会带进来
+    // 1.6.x 和 1.8.x 两个版本，打包时报「重复类」错误。
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+    implementation 'androidx.appcompat:appcompat:1.7.0'  // 提供 AppCompatActivity、主题等基础能力
+    implementation 'androidx.core:core:1.13.1'           // 提供状态栏、Insets 等兼容工具
+    // 扫码用的库（ZXing）。它是纯 Java 实现的，不依赖谷歌服务，
+    // 所以在国内手机上也能正常用，不会被"没有谷歌服务"影响。
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+}

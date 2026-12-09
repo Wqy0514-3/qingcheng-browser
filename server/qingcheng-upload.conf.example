@@ -1,0 +1,12 @@
+# 上传密码配置示例
+#
+# 复制到 /etc/qingcheng-upload.conf，改成你自己的高强度随机密码：
+#   pwsh:  -join ((48..57)+(65..90)+(97..122) | Get-Random -Count 24 | % {[char]$_})
+#   bash:  LC_ALL=C tr -dc 'A-Za-z0-9!@#%^&*' </dev/urandom | head -c 24; echo
+#
+# 权限务必收紧，否则任何人读到就能发布：
+#   sudo chown root:root /etc/qingcheng-upload.conf
+#   sudo chmod 600 /etc/qingcheng-upload.conf
+{
+  "password": "PUT-YOUR-OWN-STRONG-PASSWORD-HERE"
+}

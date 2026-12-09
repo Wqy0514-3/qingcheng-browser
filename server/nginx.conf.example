@@ -1,0 +1,32 @@
+# nginx 反向代理示例：把 /qingcheng/xinbanben/upload 转到本机 8899 的上传服务
+#
+# 放在你的站点 server {} 块里。上传服务只监听 127.0.0.1，不直接对外暴露。
+# 注意把 example.com 换成你自己的域名。
+
+server {
+    listen 443 ssl;
+    server_name example.com;
+
+    # ... 你的 ssl_certificate / root / 其它配置 ...
+
+    # 新版下载页与 APK 目录（静态文件，由 publish-qingcheng 写入）
+    location /qingcheng/ {
+        root /var/www/example.com;
+        try_files $uri $uri/ =404;
+    }
+
+    # 上传接口：转发给本机的发布服务
+    location = /qingcheng/xinbanben/upload {
+        proxy_pass http://127.0.0.1:8899/upload;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        client_max_body_size 40m;      # 要比服务端 32MB 上限留些余量
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    # 健康检查
+    location = /qingcheng/health {
+        proxy_pass http://127.0.0.1:8899/health;
+    }
+}

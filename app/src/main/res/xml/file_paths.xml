@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FileProvider 的共享目录配置。
+  这里只开放"缓存目录/opened_files"这一个文件夹，
+  专门用来把转换后的安装包（.apk.1 改回 .apk）交给系统安装器。
+  别的目录不给访问，避免隐私泄露。
+-->
+<paths>
+    <cache-path
+        name="opened_files"
+        path="opened_files/" />
+    <!--
+      扫码库会把拍到的图片临时存到缓存目录，
+      所以这里把整个缓存目录也开放给 FileProvider。
+      （缓存目录是 App 私有的，别的 App 也访问不到）
+    -->
+    <cache-path
+        name="cache_root"
+        path="." />
+    <!--
+      安卓 9 及以下保存文件时是直接写进公共"下载"目录的（没有 MediaStore），
+      打开这类文件要靠 FileProvider 转一道地址，所以这里开放下载目录。
+      安卓 10 起走 MediaStore，用不到这一段。
+    -->
+    <external-path
+        name="downloads"
+        path="Download/" />
+    <!--
+      版本更新包在安卓 9 及以下会下载到 App 私有的外部目录
+      （Android/data/…/files/Download），交给系统安装器时
+      同样要靠 FileProvider 转一道地址，这里把这个子目录开放出来。
+    -->
+    <external-files-path
+        name="update_download"
+        path="Download/" />
+</paths>

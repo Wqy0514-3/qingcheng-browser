@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="mammoth.browser.min.js"></script>
+<style>
+  html,body{margin:0;padding:0;background:#e9edf2;}
+  #page{max-width:860px;margin:0 auto;background:#fff;padding:30px 22px 40px;
+        min-height:100vh;box-sizing:border-box;color:#222;
+        font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+        font-size:16px;line-height:1.75;word-break:break-word;}
+  img{max-width:100%;height:auto;}
+  table{border-collapse:collapse;width:100%;margin:12px 0;}
+  td,th{border:1px solid #b8c0ca;padding:6px 9px;font-size:14px;}
+  h1,h2,h3,h4{margin:20px 0 10px;line-height:1.4;}
+  p{margin:9px 0;}
+  ul,ol{margin:9px 0;padding-left:26px;}
+  #status{color:#98a2ae;text-align:center;padding:48px 0;font-size:14px;}
+</style>
+</head>
+<body>
+<div id="page"><div id="status">正在读取文档…</div></div>
+<script>
+// 把 base64 字符串还原成 ArrayBuffer（mammoth 只吃二进制）
+function b64ToBuf(b64) {
+  var bin = atob(b64);
+  var len = bin.length;
+  var buf = new Uint8Array(len);
+  for (var i = 0; i < len; i++) {
+    buf[i] = bin.charCodeAt(i);
+  }
+  return buf.buffer;
+}
+function setStatus(t) {
+  document.getElementById('page').innerHTML =
+      '<div id="status">' + t.replace(/</g, '&lt;') + '</div>';
+}
+(function () {
+  try {
+    if (!window.QCDoc || !window.mammoth) {
+      setStatus('渲染组件没有准备好，请更新到最新版');
+      return;
+    }
+    var b64 = QCDoc.readBase64();
+    if (!b64) {
+      setStatus('读取文件失败');
+      return;
+    }
+    // 正文转 HTML：标题、加粗、斜体、列表、表格、图片都会保留
+    mammoth.convertToHtml({arrayBuffer: b64ToBuf(b64)})
+      .then(function (result) {
+        var html = result.value || '';
+        if (!html || html.replace(/<[^>]*>/g, '').trim().length === 0) {
+          setStatus('文档里没有可显示的内容');
+          return;
+        }
+        document.getElementById('page').innerHTML = html;
+      })
+      .catch(function (e) {
+        setStatus('解析失败：' + (e && e.message ? e.message : e));
+      });
+  } catch (e) {
+    setStatus('读取失败：' + (e && e.message ? e.message : e));
+  }
+})();
+</script>
+</body>
+</html>

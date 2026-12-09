@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- 全局主题：无标题栏、浅色底 -->
+    <style name="Theme.QCBrowser" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorPrimaryDark">@color/primary_dark</item>
+        <item name="colorAccent">@color/primary</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/primary</item>
+        <item name="android:navigationBarColor">@color/white</item>
+        <!-- 白色导航栏配深色虚拟按键图标，否则按键会"隐身"看不清 -->
+        <!-- windowLightNavigationBar 是 API 27 才有的，老系统上忽略该属性即可 -->
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
+        <item name="android:textColorPrimary">@color/text</item>
+    </style>
+
+    <!-- 自定义弹窗主题：白底、圆角、宽度跟随屏幕 -->
+    <style name="Dialog.QCBrowser" parent="Theme.AppCompat.Light.Dialog.Alert">
+        <item name="colorAccent">@color/primary</item>
+        <item name="android:textColorPrimary">@color/text</item>
+    </style>
+
+    <!--
+      扫一扫页面：整屏是相机预览，所以底色和状态栏都做成黑的，
+      不要浅色窗口背景（否则相机起来之前会闪一下白）
+    -->
+    <style name="Theme.QCBrowser.Scan" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorAccent">@color/primary</item>
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

@@ -1,0 +1,24 @@
+# 统一换行：仓库内一律 LF，Windows 检出时按需要转换
+* text=auto eol=lf
+
+# Windows 批处理必须 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# shell 脚本必须 LF（否则在 Linux 上会报 bad interpreter）
+*.sh text eol=lf
+
+# 二进制文件（Git 不做换行转换、不做文本 diff）
+*.apk binary
+*.jar binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ttf binary
+*.otf binary
+
+# 文档
+*.md text diff=markdown
+LICENSE text

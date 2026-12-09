@@ -1,0 +1,188 @@
+# 青橙浏览器 · QingCheng Browser
+
+一个基于 Android WebView 的**轻量浏览器**，核心特色是「在手机上真正用电脑版网页」：
+电脑模式下网页按桌面宽度排版并整页铺满屏幕，还带一套触控板式鼠标（光标、单击、双击选词、
+长按右键菜单、双指滚动/缩放），外接鼠标键盘也能用。
+
+单 Activity 风格、无广告 SDK、无统计上报，依赖只有 AndroidX 和 ZXing，**可以完全离线构建**。
+
+当前版本：**v1.0.35（versionCode 63）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
+
+[下载安装包](release/qingcheng-browser-v1.0.35.apk) · [更新日志](CHANGELOG.md) · [许可证 GPL-3.0](LICENSE)
+
+---
+
+## 截图
+
+| 首页 | 设置 |
+|---|---|
+| ![首页](docs/screenshots/home.png) | ![设置](docs/screenshots/settings.png) |
+
+| 快捷入口 | 应用图标 |
+|---|---|
+| ![快捷入口](docs/screenshots/quick-entry.png) | ![图标](docs/screenshots/app-icon.png) |
+
+---
+
+## 功能
+
+### 浏览
+- 首页：常用网站快捷入口（长按可编辑）、最近访问、地址/搜索二合一输入框
+- 书签、历史记录、下载管理、无痕浏览
+- 多搜索引擎切换（`EnginesActivity`）+ 站内搜索（`SiteSearch`）
+- 可设为系统默认浏览器（`DefaultBrowserHelper`）
+- 网页自动深链与 Intent 兜底（`intent://` 处理）
+
+### 电脑模式（本项目的核心）
+- **定宽布局 + 铺满屏幕**：网页按 `1600px` 桌面宽度排版，用 `WebView.setInitialScale()`
+  在加载前定好比例，首帧就是铺满的，不会「先放大再缩回去」（`DesktopFit.java`）
+- **触控板式鼠标**（`DeskMouse.java`，仅电脑模式启用）：
+  - 单指滑动移动光标（相对位移，像笔记本触控板）
+  - 单击 = 原生点击（能聚焦输入框、弹输入法、下拉 `<select>`）
+  - 双击 = 选中光标下的词/汉字（限 8 字），弹「复制」确认
+  - 长按 = 右键菜单（打开链接 / 复制链接 / 保存图片 / 复制图片地址 / 复制选中文字 / 刷新）
+  - 双指滑动 = 滚动**光标所在的最内层容器**（弹窗里滚弹窗）
+  - 双指捏合 = 缩放页面；双指点击 = 右键菜单
+  - 点击有涟漪反馈，外接鼠标时自动隐藏自绘光标
+- 外接键盘时自动收起软键盘，无键盘时弹输入法
+- 网页里超长弹窗（`position:fixed` 被屏幕裁掉）自动「救援」为可滚动（`scrollRescueJs`）
+
+### 扫一扫
+- 相机实时扫码（ZXing，自绘扫码页，不依赖谷歌服务）
+- 从相册识别二维码：多二值化器 × 四方向旋转重试（`QrImageDecoder`）
+- 补光灯开关（无闪光灯的设备自动置灰）
+- 扫到 WiFi 二维码可直接写进系统 WLAN（Android 10+ 走 `WifiNetworkSuggestion`，7~9 走 `WifiConfiguration`）
+- 扫到普通文字可一键复制或搜索
+
+### 文件与下载
+- 网页文件上传：点 `<input type="file">` 时可选「系统文件」或「从青橙下载管理选」
+- 网页里的文档链接**预览而不是直接下载**：pdf / docx（mammoth 渲染）/ xls / xlsx / ppt / pptx /
+  图片 / 文本，预览页点「下载」才真正落盘
+- 下载管理：进度、暂停、打开、删除
+- 内置音视频播放（`MediaActivity`，TextureView + MediaPlayer，规避部分 ROM 的叠加层黑屏）
+
+### 其它
+- 表单记忆：按域名记住账号/密码/手机号，加载和聚焦时自动填（密码 XOR + Base64 存本地；
+  无痕模式跳过；菜单可清除本站记录）
+- 通知权限引导（Android 13+ 权限申请，被拒后限频引导）
+- WebView 预热：首页首帧后预建一个隐藏 WebView，网页打开快约 1 秒（`WebViewWarmer`）
+- 启动时检查更新（`UpdateChecker`）
+- 网页分享（`ShareUtils`，系统 `ACTION_SEND`，无需微信 SDK）
+
+---
+
+## 构建
+
+### 环境
+| 项 | 要求 |
+|---|---|
+| JDK | 17（项目用 Java 17 编译选项） |
+| Android SDK | Platform 34 + Build-Tools 34 |
+| Gradle | 8.10.2（仓库内已带 wrapper，无需自装） |
+
+### 步骤
+
+```bash
+# 1. 克隆
+git clone https://github.com/<your-name>/qingcheng-browser.git
+cd qingcheng-browser
+
+# 2. 指定本机 SDK 路径（此文件已被 .gitignore 忽略，不会提交）
+echo 'sdk.dir=/path/to/Android/Sdk' > local.properties
+#   Windows 示例： sdk.dir=C\:\\Users\\you\\AppData\\Local\\Android\\Sdk
+
+# 3. 构建
+./gradlew assembleDebug        # 调试包
+./gradlew assembleRelease      # 发布包
+
+# 产物：app/build/outputs/apk/release/app-release.apk
+```
+
+> **签名说明**：`app/build.gradle` 里 release 使用 `signingConfigs.debug`（调试证书），
+> 这样任何人都能直接装、直接测。**要上应用商店或长期分发，请换成你自己的正式签名**，
+> 并把 keystore 放进 `keystore.properties`（已在 .gitignore 中，不会误提交）。
+
+命令行构建时若 `JAVA_HOME` 指向不存在的目录会直接失败，先确认：
+```bash
+export JAVA_HOME="/path/to/jdk-17"    # Windows: 设置 JAVA_HOME 环境变量
+```
+
+---
+
+## 项目结构
+
+```
+qingcheng-browser/
+├── app/
+│   ├── build.gradle                    # 模块配置：包名、版本号、依赖
+│   └── src/main/
+│       ├── AndroidManifest.xml         # 权限、FileProvider、Activity 声明
+│       ├── assets/                     # docx_view.html + mammoth（docx 渲染）
+│       ├── java/com/qingcheng/browser/ # 29 个类，约 1.4 万行
+│       └── res/                        # 布局、图标、字符串
+├── gradle/wrapper/                     # Gradle 8.10.2 wrapper
+├── release/                            # 编译好的安装包
+├── server/                             # 自建「上传即发布」服务（可选，已脱敏）
+├── docs/screenshots/                   # README 用的界面图
+├── CHANGELOG.md
+├── THIRD_PARTY_NOTICES.md
+└── LICENSE                             # GPL-3.0
+```
+
+### 关键类
+
+| 类 | 职责 |
+|---|---|
+| `MainActivity` | 首页：快捷入口、最近访问、地址栏、底部导航 |
+| `BrowserActivity` | 网页容器（最大，3100+ 行）：多引擎、下载、上传、分享、全屏菜单 |
+| `DesktopFit` | 电脑模式核心：定宽布局、初始缩放、viewport 注入、弹窗滚动救援 |
+| `DeskMouse` | 触控板光标层：手势状态机、合成点击/右键菜单、双指滚动与缩放 |
+| `FileActivity` / `FileOpener` | 本地文件与网页文档预览、源码编辑模式 |
+| `Previewer` | 网页文档抓取（带 Cookie/UA/Referer，处理 30x）供预览用 |
+| `QrScanActivity` / `QrImageDecoder` / `WifiQr` | 扫码、相册识别、WiFi 入网 |
+| `FormBook` / `FormFill` | 表单记忆（存储 + 页面脚本注入） |
+| `DownloadStore` / `DownloadsActivity` | 下载记录与下载管理页 |
+| `Prefs` | 全部本地设置与历史记录（异步写） |
+
+---
+
+## 二次开发注意
+
+1. **更新检查地址**：`UpdateChecker.CHECK_URL` 默认指向作者的服务器，二次开发请改成你自己的
+   `version.json` 地址，或直接移除该功能（`MainActivity` 里的调用）。
+2. **官网地址**：`AboutActivity.WEBSITE` 和 `res/layout/activity_about.xml` 里的 `qy69.cn` 是作者站点。
+3. **应用名/图标**：`res/values/strings.xml` 的 `app_name`、`res/mipmap-*` 图标。
+4. **包名**：`com.qingcheng.browser`，改包名需同步 `namespace`、`applicationId`、FileProvider authority。
+5. **自建更新服务**：见 [server/README.md](server/README.md)，一条命令上传 APK 即自动更新
+   `version.json`、下载页和官网首页。
+
+---
+
+## 已知限制
+
+- **不支持多标签**：一次只打开一个页面（这是刻意的设计取舍，换来内存占用低和逻辑简单）
+- **不支持扩展 / 广告拦截**
+- **不支持 .doc（老版 Word）**：会提示用其它应用打开；`.docx` 用 mammoth 渲染，复杂排版可能失真
+- 电脑模式的触控板是「合成输入」，个别网站的 `<select>` 下拉、富文本编辑器可能需要切到手机模式
+- 表单记忆只在设备本地，不同步、不加密强度很高（XOR 混淆，**不要当密码管理器用**）
+- 没有自动化测试套件，验证靠模拟器/真机手工冒烟
+
+---
+
+## 贡献
+
+欢迎提 Issue / PR。提交前请确认：
+- 代码能通过 `./gradlew assembleRelease`
+- 没有硬编码的密钥、密码、私有服务器地址
+- 涉及 WebView 行为的改动，说明在 Android 9 / 12 / 14 上的实际表现（WebView 版本差异很大）
+
+---
+
+## 许可证
+
+[GPL-3.0](LICENSE) © 青橙浏览器作者
+
+简单说：你可以自由使用、修改、分发，但**分发修改后的版本必须同样以 GPL-3.0 开源**。
+如果你需要在闭源产品里使用其中部分代码，请先联系作者。
+
+第三方组件的许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

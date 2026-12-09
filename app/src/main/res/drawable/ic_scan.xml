@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 扫码图标：四个角 + 中间一条扫描线 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- 左上角 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M3,3h7v2.2H5.2V10H3V3z" />
+    <!-- 右上角 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M21,3v7h-2.2V5.2H14V3H21z" />
+    <!-- 左下角 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M3,21v-7h2.2v4.8H10V21H3z" />
+    <!-- 右下角 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M21,21h-7v-2.2h4.8V14H21V21z" />
+    <!-- 中间的扫描线 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M6.5,10.9h11v2.2h-11z" />
+</vector>

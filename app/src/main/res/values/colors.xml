@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 页面底色：极浅蓝灰 -->
+    <color name="bg">#F4F7FA</color>
+    <!-- 纯白 -->
+    <color name="white">#FFFFFF</color>
+    <!-- 主色：青瓷蓝绿 -->
+    <color name="primary">#0E9AA7</color>
+    <!-- 主色深一档，用作按压反馈 -->
+    <color name="primary_dark">#0B7F8A</color>
+    <!-- 主色浅底 -->
+    <color name="primary_light">#E6F5F7</color>
+    <!-- 点缀色：珊瑚橙 -->
+    <color name="accent">#FF6B4A</color>
+    <!-- 主文字 -->
+    <color name="text">#1F2937</color>
+    <!-- 次要文字 -->
+    <color name="sub">#8C98A8</color>
+    <!-- 分割线 -->
+    <color name="border">#EDEFF3</color>
+    <!-- 图标灰 -->
+    <color name="icon_gray">#C3CCD8</color>
+    <!-- 输入框占位文字 -->
+    <color name="hint">#9AA6B6</color>
+    <!-- 透明 -->
+    <color name="transparent">#00000000</color>
+    <!-- 半透明白，用在主色区上的胶囊按钮 -->
+    <color name="white_18">#2EFFFFFF</color>
+    <!-- 辅助色：蓝 / 紫，用于设置项的小图标底色 -->
+    <color name="blue">#3B82F6</color>
+    <color name="blue_light">#E8F1FE</color>
+    <color name="purple">#7C5CFC</color>
+    <color name="purple_light">#EFEAFE</color>
+    <color name="accent_light">#FFF0EB</color>
+</resources>

@@ -1,0 +1,16 @@
+pluginManagement {
+    repositories {
+        google()        // 谷歌官方仓库，Android 依赖都从这里下
+        mavenCentral()  // 中央仓库，Java 生态的公共依赖
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "QingChengBrowser"
+include ':app'

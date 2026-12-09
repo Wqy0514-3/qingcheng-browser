@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通用按压水波纹，给代码里动态生成的列表项用 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#14000000" />

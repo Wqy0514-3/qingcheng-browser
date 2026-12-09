@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 悬浮球按钮：平时主色，按下变深 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/bg_float_btn_pressed" android:state_pressed="true" />
+    <item android:drawable="@drawable/bg_float_btn" />
+</selector>

@@ -1,0 +1,17 @@
+[Unit]
+Description=Qingcheng Browser update upload service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+# 如需自定义路径，在这里加 Environment= 行
+# Environment=QC_VERSION_JSON=/var/www/example.com/qingcheng/version.json
+# Environment=QC_PUBLISH_CMD=/usr/local/bin/publish-qingcheng
+ExecStart=/usr/bin/python3 /usr/local/bin/qingcheng-upload-service.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

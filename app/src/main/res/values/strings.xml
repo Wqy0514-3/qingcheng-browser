@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">青橙浏览器</string>
+    <string name="search_hint">搜索或输入网址</string>
+    <string name="search">搜索</string>
+    <string name="settings">设置</string>
+    <string name="mini_app">自定义小程序</string>
+    <string name="quick_entry">快捷入口</string>
+    <string name="manage">管理</string>
+    <string name="edit">编辑</string>
+    <string name="recent">最近访问</string>
+    <string name="clear">清除</string>
+    <string name="history">历史记录</string>
+</resources>

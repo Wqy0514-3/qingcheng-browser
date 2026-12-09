@@ -1,0 +1,35 @@
+# Gradle / Android 构建产物
+.gradle/
+build/
+local.properties
+captures/
+*.hprof
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+
+# 签名文件与本地密钥（绝不要提交）
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+server/*.conf
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 临时文件
+*.log
+*.tmp
+.cxx/
+release/*.aab.tmp

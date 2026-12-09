@@ -1,0 +1,4 @@
+// 根工程构建脚本：只声明 Android Gradle 插件的版本，具体由 app 模块使用
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}

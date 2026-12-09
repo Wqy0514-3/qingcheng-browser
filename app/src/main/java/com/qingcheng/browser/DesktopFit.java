@@ -1,0 +1,543 @@
+package com.qingcheng.browser;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.WebView;
+
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 电脑版（桌面版）页面的宽度适配——网址浏览页和本地 HTML 页共用这一份实现。
+ *
+ * 为什么要有这个类：
+ *   以前网址页和 HTML 页各自写了一套（一套注入 meta、一套改源码 + overview），
+ *   两边的比例经常对不上，用户看到的就是"电脑模式显示不全 / 和电脑上不一样"。
+ *   现在两边都走这里，效果完全一致（"网址和 html 同步"）。
+ *
+ * 电脑模式要同时解决两件事：
+ *   1. 布局宽度：页面按 1280 这个"电脑窗口宽度"排版（不是手机宽度），
+ *      这样网站的电脑版样式、多栏布局才会出来；
+ *   2. 视觉缩放：1280 的排版要缩小到"刚好铺满屏幕"，不然只能看到左边一部分。
+ *
+ * 为什么是 1280 而不是 1080（v1.0.26 的关键修正）：
+ *   绝大多数"响应式"网站是用 CSS 断点区分手机版和电脑版的，最常见的断点是
+ *   max-width: 1080px / 1024px / 992px / 768px。我们以前把布局宽度设成 1080，
+ *   正好**等于**断点本身（`max-width: 1080px` 对 1080 也是命中的），
+ *   于是页面拿到的仍然是手机/平板那套样式——中国商标网就是这样：
+ *   它的 CSS 里有 `@media (max-width: 1080px)`，JS 里是
+ *   `if (window.innerWidth > 1080) 收起汉堡菜单`。布局宽度 1080 时两条都走移动分支，
+ *   用户看到的就是"还是手机版、没变化"。
+ *   1280 在所有这些常见断点之上，页面才会切到电脑版排版。
+ *
+ * 关键教训（真机 + 模拟器反复验证过的）：
+ *   缩放比例**不能**提前算。提前算只能用屏幕长边或者旋转前的旧宽度，
+ *   算出来的比例和真正可用的宽度差个 10%~20%：偏小就右侧一大块空白，
+ *   偏大就右边被裁掉——两种都表现为"显示不全"。
+ *   所以这里改成"实测再适配"：页面加载完，用 WebView 此刻真实的宽度
+ *   （已经扣掉状态栏、导航栏、挖孔避让）算出缩放，再用 CSS zoom 整页缩放。
+ *   屏幕转过来、窗口尺寸变了，再量一次重新适配，永远贴合。
+ */
+public final class DesktopFit {
+
+    /**
+     * 电脑版页面的布局宽度（普通电脑浏览器窗口的逻辑宽度）。
+     *
+     * 要**严格大于**网站常见的移动断点（1080 / 1024 / 992 / 768），
+     * 否则页面还是按手机版排版。以前用 1080，正好卡在
+     * `@media (max-width: 1080px)` 的边界上，中国商标网这类站点就一直显示手机版。
+     *
+     * v1.0.27 起从 1280 提到 1600：
+     *   用户反馈"电脑模式还要再缩小一点"。缩小有两种做法——
+     *   一种是保留 1280 的布局、把缩放系数压到 85%，但那样页面只占屏幕 85%，
+     *   右边会留一条白边（用户会当成"显示不全"）；
+     *   另一种是把"电脑窗口"本身放宽：布局 1600、缩放还是按屏幕铺满，
+     *   页面照样满屏，但里面的字、图、间距都等比缩小约 20%，
+     *   一屏能看到更多内容——这才是真的"像电脑"。
+     *   1600 也正好接近 1920 显示器上浏览器窗口的可视宽度。
+     *
+     *   想再小/再大就只改这一个数：数值越大，页面内容看起来越小。
+     */
+    public static final int LAYOUT_WIDTH = 1600;
+
+    private DesktopFit() {
+    }
+
+    // ============================================================
+    //  0. 初始缩放：加载前就定好，第一帧就是完整的
+    // ============================================================
+
+    /**
+     * 电脑模式下应该用的初始缩放百分比（70 表示 70%）。
+     *
+     * 为什么要"加载前"就定：靠页面加载完再跑脚本改缩放，时机不可靠——
+     * 页面资源多、JS 渲染慢的时候脚本可能跑在布局稳定之前，结果就是
+     * 有的网站能缩、有的网站不缩（用户看到的就是"这个网站显示不全"）。
+     * View 级 setInitialScale 是加载前设好的，页面第一帧就按这个比例画，
+     * 页面里的 JS 也改不掉它。
+     *
+     * 比例 = WebView 实测可用宽度 / 1280。电脑版是强制横屏的，只要调用时
+     * WebView 已经按横屏布局过（Activity 显示中、或转屏完成后），这个宽度
+     * 就是准确的，扣掉了状态栏/导航栏/刘海避让。
+     *
+     * 返回 0 表示现在还量不到宽度（还没布局），调用方应稍后再试。
+     */
+    public static int initialScalePercent(WebView view) {
+        if (view == null) {
+            return 0;
+        }
+        int px = view.getWidth();
+        if (px <= 0) {
+            return 0;
+        }
+        float density = view.getResources().getDisplayMetrics().density;
+        if (density <= 0) {
+            return 0;
+        }
+        float cssWidth = px / density;
+        int pct = Math.round(cssWidth / LAYOUT_WIDTH * 100f);
+        // 下限 25% 是 Chromium 的缩放下限；上限 100% 表示屏幕比 1280 还宽
+        return Math.max(25, Math.min(100, pct));
+    }
+
+    /** 记住每个 WebView 上次设的初始缩放百分比（WebView 没有 getInitialScale） */
+    private static final java.util.WeakHashMap<WebView, Integer> LAST_SCALE =
+            new java.util.WeakHashMap<>();
+
+    /**
+     * 按当前实测宽度给 WebView 设好初始缩放（电脑模式用）。
+     *
+     * 幂等：比例没变就不重复设置，避免触发无意义的重新布局
+     * （布局变化又会回调到这里，不幂等会来回抖）。
+     */
+    public static void applyInitialScale(WebView view) {
+        if (view == null) {
+            return;
+        }
+        int pct = initialScalePercent(view);
+        if (pct <= 0) {
+            return;
+        }
+        Integer last = LAST_SCALE.get(view);
+        if (last != null && last == pct) {
+            return;
+        }
+        LAST_SCALE.put(view, pct);
+        view.setInitialScale(pct);
+    }
+
+    // ============================================================
+    //  1. 布局宽度：把页面视口改成电脑宽度
+    // ============================================================
+
+    /**
+     * 生成"把页面视口改成电脑宽度，并一直守住"的注入脚本。
+     *
+     * 为什么不能"改一次就走"（v1.0.26 之前一直是这么写的，也就是用户看到的
+     * "还是手机版、没变化"）：
+     *   WebView 是在**解析到 meta viewport 的那一刻**定下布局宽度的。
+     *   我们在 onPageStarted 注入时，页面连 documentElement 都还没有，
+     *   脚本要么作用在上一张页面上、要么直接抛异常被吞掉；
+     *   等到 onPageFinished 再改，页面早就按手机宽度排好版了。
+     *   实测（中国商标网）：onPageFinished 时 clientWidth 仍然是 393。
+     *
+     * 为什么还要 MutationObserver：
+     *   不少站点（含中国商标网这类门户）页面里会自己写 meta viewport，
+     *   或者由框架在运行期重设（实测最终值是
+     *   `width=device-width, initial-scale=1.0, user-scalable=no`）。
+     *   只改一次，很容易被它们改回去。这里既立刻改，又监听后续所有改动。
+     *
+     * 为什么还要 setInterval：
+     *   MutationObserver 在某些 WebView 版本上对 meta 的 content 改动不回调，
+     *   补一个低频轮询兜底（页面稳定后每秒一次 querySelector，开销可以忽略）。
+     */
+    public static String viewportJs() {
+        String want = "width=" + LAYOUT_WIDTH + ", user-scalable=yes";
+        return "(function(){try{"
+                // 手机模式下已经被关掉：不再接管（用户切回手机版时置位）
+                + "if(window.__qcDesktopOff){return;}"
+                // 同一张页面只装一次，避免反复注入叠加定时器
+                + "if(window.__qcDesktopGuard){return;}"
+                + "window.__qcDesktopGuard=1;"
+                + "var WANT='" + want + "';"
+                + "function fix(){try{"
+                + "if(window.__qcDesktopOff){return true;}"
+                + "var m=document.querySelector('meta[name=viewport]');"
+                + "if(!m){"
+                + "var h=document.head||document.documentElement;"
+                + "if(!h){return false;}"
+                + "m=document.createElement('meta');"
+                + "m.setAttribute('name','viewport');"
+                + "h.appendChild(m);"
+                + "}"
+                + "if(m.getAttribute('content')!==WANT){"
+                + "m.setAttribute('content',WANT);"
+                // 视口一变，很多站点的 JS 布局（按窗口宽高算的那种）不会自己重算，
+                // 表现就是"内容只排了一部分 / 高度还是旧的，滑不动"。
+                // 派发一次 resize 让它们重新量一次。
+                + "setTimeout(function(){try{window.dispatchEvent(new Event('resize'))}catch(e){}},60);"
+                + "}"
+                + "return true;"
+                + "}catch(e){return false;}}"
+                + "fix();"
+                // 1) 监听 DOM 变化（页面自己插入/修改 meta 时立刻纠正）
+                + "try{"
+                + "new MutationObserver(function(){fix();})"
+                + ".observe(document.documentElement||document,"
+                + "{childList:true,subtree:true,attributes:true,attributeFilter:['content']});"
+                + "}catch(e){}"
+                // 2) 兜底轮询：前 3 秒密集一点（页面还在解析），之后降频
+                + "var n=0;"
+                + "var t=setInterval(function(){fix();"
+                + "if(++n>15){clearInterval(t);setInterval(fix,1200);}},200);"
+                + "}catch(e){}})()";
+    }
+
+    /** 网址页面用：把视口注入进去（页面源码改不了，只能渲染时改） */
+    public static void injectViewport(WebView view) {
+        if (view == null) {
+            return;
+        }
+        view.evaluateJavascript(viewportJs(), null);
+    }
+
+    /**
+     * 在页面结构就绪的几个时机各注入一次。
+     *
+     * 单次注入不可靠（DOM 可能还没建好、导航可能把它冲掉），
+     * 多打几次；脚本自己带"只装一次"的判断，重复注入不会叠加定时器。
+     */
+    public static void injectViewportWithRetry(WebView view) {
+        if (view == null) {
+            return;
+        }
+        injectViewport(view);
+        Handler h = new Handler(Looper.getMainLooper());
+        for (long delay : new long[]{120, 350, 800, 1600}) {
+            h.postDelayed(() -> injectViewport(view), delay);
+        }
+    }
+
+    /**
+     * 本地 HTML 用：加载前直接改源码里的 viewport 声明。
+     *
+     * 能改源码就不用等脚本执行，第一帧就是电脑排版，不会先闪一下手机版。
+     * 处理顺序：有 viewport 就整个换掉 → 没有就插到 head 后面 → 连 head 都没有就放最前面。
+     */
+    public static String applyViewportToHtml(String html) {
+        if (html == null) {
+            return null;
+        }
+        String meta = viewportMeta();
+        // 先替换已有的 viewport 声明（不区分大小写、不管属性顺序）
+        String replaced = html.replaceAll(
+                "(?i)<meta[^>]*name\\s*=\\s*['\"]viewport['\"][^>]*>",
+                Matcher.quoteReplacement(meta));
+        if (!replaced.equals(html)) {
+            return replaced;
+        }
+        // 没有 viewport 声明：插到 <head ...> 后面
+        Matcher m = Pattern.compile("(?i)<head[^>]*>").matcher(html);
+        if (m.find()) {
+            int end = m.end();
+            return html.substring(0, end) + meta + html.substring(end);
+        }
+        // 连 head 都没有：放到最前面
+        return meta + html;
+    }
+
+    /** 电脑版要用的 viewport 声明（只写宽度，缩放交给 View 级的 setInitialScale） */
+    private static String viewportMeta() {
+        return "<meta name=\"viewport\" content=\"width=" + LAYOUT_WIDTH
+                + ", user-scalable=yes\">";
+    }
+
+    // ============================================================
+    //  2. 视觉缩放：按 WebView 实测宽度把整页缩到刚好铺满
+    // ============================================================
+
+    /**
+     * 立刻按当前真实宽度适配一次。
+     *
+     * 必须在 WebView 已经完成布局之后调用（onPageFinished、旋转完成、安全区变化后），
+     * 这时候 getWidth() 才是真正的可用宽度。
+     */
+    public static void fit(WebView view) {
+        String js = fitJs(view);
+        if (js != null) {
+            view.evaluateJavascript(js, null);
+        }
+    }
+
+    /**
+     * 适配一次，并在随后几个时间点各补一次。
+     *
+     * 为什么要补：页面加载完还会因为图片撑开、字体加载、JS 改布局而重排，
+     * 刚算好的比例可能又差一点。几个时间点各校一次，用户滚动之前就稳了。
+     */
+    public static void fitWithRetry(WebView view) {
+        if (view == null) {
+            return;
+        }
+        fit(view);
+        Handler h = new Handler(Looper.getMainLooper());
+        for (long delay : new long[]{160, 420, 900}) {
+            h.postDelayed(() -> fit(view), delay);
+        }
+    }
+
+    /** 算出兜底缩放脚本；WebView 还没布局（宽度为 0）时返回 null */
+    private static String fitJs(WebView view) {
+        if (view == null) {
+            return null;
+        }
+        Context ctx = view.getContext();
+        int px = view.getWidth();
+        if (ctx == null || px <= 0) {
+            return null;
+        }
+        float density = ctx.getResources().getDisplayMetrics().density;
+        if (density <= 0) {
+            return null;
+        }
+        return "(function(){try{"
+                + "var de=document.documentElement;if(!de){return;}"
+                + "var cw=de.clientWidth||0;"
+                // 只处理电脑布局（布局宽 >= 1000）
+                + "if(!(cw>=1000)){return;}"
+                + "var vv=window.visualViewport;"
+                // 可视宽度：现在屏幕上能容纳多少 CSS 像素
+                + "var visCss=(vv&&vv.width)||window.innerWidth||0;"
+                + "if(!(visCss>0)){return;}"
+                // 目标：让 cw 宽的布局正好占满 visCss。
+                //   visCss 已经包含了 WebView 当前缩放的效果，所以 z 是"还需要再乘多少"；
+                //   z=1 表示已经正好，不动（幂等，反复调用会收敛，不会越缩越小）。
+                //   z 是累乘到现有 zoom 上的，所以先把当前 zoom 读出来。
+                + "var z=visCss/cw;"
+                + "if(!(z>0.5&&z<2)){return;}"
+                // 差 2% 以内认为已经对齐，不再动（避免来回微抖）
+                + "if(Math.abs(z-1)<0.02){return;}"
+                + "var cur=parseFloat(de.style.zoom)||1;"
+                + "var nz=cur*z;"
+                + "if(nz>0.2&&nz<2){de.style.zoom=nz.toFixed(4);}"
+                + "}catch(e){}})()";
+    }
+
+    /**
+     * 自检：布局宽度是不是真的变成 LAYOUT_WIDTH 了。
+     *
+     * 有的 WebView 会忽略加载早期的脚本注入，页面还按手机宽度排版——
+     * 这时 clientWidth 会明显小于电脑宽度（手机上是 390 左右），
+     * 需要再注入一次 viewport 并重新适配。
+     */
+    public static void verify(WebView view) {
+        if (view == null) {
+            return;
+        }
+        // 明显小于电脑布局宽度（七成以下）就说明注入没生效
+        final int minOk = (int) (LAYOUT_WIDTH * 0.7f);
+        view.evaluateJavascript(
+                "(function(){return (document.documentElement&&document.documentElement.clientWidth)||0;})()",
+                value -> {
+                    try {
+                        double w = Double.parseDouble(value == null ? "0"
+                                : value.replace("\"", "").trim());
+                        if (w > 0 && w < minOk) {
+                            injectViewport(view);
+                            fit(view);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                });
+    }
+
+    /**
+     * 切回手机版时把页面恢复成手机视口。
+     *
+     * 三件事都要做，少一件用户就会看到"切成手机版还是电脑排版 / 右边被裁一半"：
+     *   1. 关掉守护（否则它会把 meta 一直拽回电脑宽度）；
+     *   2. 把 meta 显式改回 device-width——不能只依赖"重新加载页面"，
+     *      加载有先后，万一没重载或者重载失败，页面会停在电脑排版上；
+     *   3. 清掉整页缩放。
+     */
+    public static void reset(WebView view) {
+        if (view == null) {
+            return;
+        }
+        // 清掉记住的缩放值：手机版会显式设 100%，
+        // 不清的话下次切回电脑版可能因为"值没变"而漏设
+        LAST_SCALE.remove(view);
+        view.evaluateJavascript("(function(){try{"
+                + "window.__qcDesktopOff=1;"
+                + "window.__qcDesktopGuard=0;"
+                + "var m=document.querySelector('meta[name=viewport]');"
+                + "if(m){m.setAttribute('content',"
+                + "'width=device-width, initial-scale=1.0, user-scalable=yes');}"
+                + "document.documentElement.style.zoom='';"
+                + "window.__qcFitDone=0;"
+                + "}catch(e){}})()", null);
+    }
+
+    // ============================================================
+    //  3. 首帧门控：等页面真的按电脑宽度排好版，再显示出来
+    // ============================================================
+
+    /**
+     * 等页面按电脑宽度排好版，再回调（最多等 1.5 秒）。
+     *
+     * 为什么要这个（v1.0.28 修的"开始时显示不全，过一会才全"）：
+     *   页面刚解析时还没有 meta viewport，内核先按手机宽度（390 左右）排一次版，
+     *   而我们的初始缩放已经按"1600 的电脑页面"设成了 47%——
+     *   于是第一眼看到的是"只有左边一小块内容"，
+     *   等注入的 meta 生效、页面重排成 1600 宽，才"变全"。
+     *   与其让用户看这个中间状态，不如先藏起来，等排好版一次性显示。
+     *
+     * 兜底：超时也一定回调，绝不会把页面一直藏着。
+     */
+    public static void waitDesktopLayout(final WebView view, final Runnable onReady) {
+        if (view == null || onReady == null) {
+            if (onReady != null) {
+                onReady.run();
+            }
+            return;
+        }
+        final Handler h = new Handler(Looper.getMainLooper());
+        final long deadline = System.currentTimeMillis() + 1500;
+        pollDesktopLayout(view, onReady, h, deadline);
+    }
+
+    private static void pollDesktopLayout(final WebView view, final Runnable onReady,
+                                          final Handler h, final long deadline) {
+        if (view == null) {
+            onReady.run();
+            return;
+        }
+        final int minOk = (int) (LAYOUT_WIDTH * 0.7f);
+        view.evaluateJavascript(
+                "(function(){var d=document.documentElement;"
+                        + "return d?(d.clientWidth||0):0;})()",
+                value -> {
+                    double w = 0;
+                    try {
+                        w = Double.parseDouble(value == null ? "0"
+                                : value.replace("\"", "").trim());
+                    } catch (Exception ignored) {
+                    }
+                    if (w >= minOk || System.currentTimeMillis() > deadline) {
+                        onReady.run();
+                        return;
+                    }
+                    h.postDelayed(() -> pollDesktopLayout(view, onReady, h, deadline), 60);
+                });
+    }
+
+    /** 让页面按当前窗口尺寸重新量一次布局（有些站点的弹窗高度是 JS 算的） */
+    public static void dispatchResize(WebView view) {
+        if (view == null) {
+            return;
+        }
+        view.evaluateJavascript("(function(){try{"
+                + "window.dispatchEvent(new Event('resize'));"
+                + "}catch(e){}})()", null);
+    }
+
+    // ============================================================
+    //  4. 弹窗滚动救援：比屏幕高的浮层，内容滑不动的问题
+    // ============================================================
+
+    /**
+     * 装上"弹窗滑不动"的救援脚本（电脑模式用）。
+     *
+     * 现象（用户截图反馈）：网页中间的「申请人承诺」弹窗，内容比屏幕高，
+     * 底下还有文字和"同意/不同意"按钮，但怎么划都不动，看不到后面的内容。
+     *
+     * 原因：这类弹窗是按"电脑窗口"设计的——真电脑上窗口有 1000 多像素高，
+     * 弹窗正好放得下；而手机上即使是横屏，能看到的"窗口高度"也只有 800 多像素，
+     * 弹窗就比窗口高了。同时弹出时页面把整页滚动锁住了（body overflow:hidden），
+     * 而弹窗自己又不是一个可滚动容器（overflow 是 visible/hidden），
+     * 于是内容被裁在屏幕外面，谁都不滚。
+     *
+     * 救援规则（只动真的被裁掉的大块，尽量不碰正常布局）：
+     *   1. 只处理高度超过屏幕一半的元素；
+     *   2. 只处理内容确实比自己高（scrollHeight > clientHeight）的元素；
+     *   3. 只处理被屏幕边缘裁掉的（上边或下边超出可视区）；
+     *   4. 已经能滚（overflow:auto/scroll）的不动；
+     *   5. 固定定位的再补一条 max-height:100vh，避免它比屏幕还高。
+     * 命中后改成 overflow-y:auto，用户就能把弹窗内容划到底了。
+     *
+     * 页面后来才弹出的弹窗也能救：监听 DOM 变化，新增节点后 600ms 内再扫一遍。
+     */
+    public static void installScrollRescue(WebView view) {
+        if (view == null) {
+            return;
+        }
+        view.evaluateJavascript(scrollRescueJs(), null);
+    }
+
+    private static String scrollRescueJs() {
+        return "(function(){try{"
+                + "if(window.__qcScrollRescue){return;}"
+                + "window.__qcScrollRescue=1;"
+                + "function rescue(){"
+                + "var vh=window.innerHeight||document.documentElement.clientHeight||0;"
+                + "if(!(vh>0)){return 0;}"
+                + "var n=0;"
+                + "var all=document.body?document.body.getElementsByTagName('*'):[];"
+                + "var lim=Math.min(all.length,4000);"
+                + "for(var i=0;i<lim;i++){"
+                + "var el=all[i];"
+                + "try{"
+                + "var st=getComputedStyle(el);"
+                + "if(st.position!=='fixed'&&st.position!=='absolute'){continue;}"
+                + "if(st.display==='none'||st.visibility==='hidden'){continue;}"
+                + "if(st.overflowY==='auto'||st.overflowY==='scroll'){continue;}"
+                + "var r=el.getBoundingClientRect();"
+                // 只处理"大块"（超过屏幕四成高、有实际宽度）
+                + "if(r.height<vh*0.4||r.width<60){continue;}"
+                // 完全不在视野里的不用管（比如滚动到下面才出现的绝对定位块）
+                + "if(r.top>=vh||r.bottom<=0){continue;}"
+                // 完全在屏幕里放得下的不用管
+                + "if(r.top>=-1&&r.bottom<=vh+1){continue;}"
+                // 到这里：这块浮层比屏幕高，被屏幕上下边裁掉了。
+                // 给它限高 + 允许内部滚动，用户就能把内容划到底。
+                + "var top=r.top<0?0:Math.round(r.top);"
+                + "var avail=Math.round(vh-top-4);"
+                + "if(avail<vh*0.3){avail=Math.round(vh-8);top=4;}"
+                + "el.style.maxHeight=avail+'px';"
+                + "el.style.overflowY='auto';"
+                + "el.style.webkitOverflowScrolling='touch';"
+                + "if(r.top<0){el.style.top='0px';}"
+                + "n++;"
+                + "}catch(e){}"
+                + "}"
+                // 一块浮层都没救到：可能是整页被锁住了（body overflow:hidden），
+                // 这时把整页滚动解开，至少内容还能看
+                + "if(n===0){"
+                + "try{"
+                + "var hh=getComputedStyle(document.documentElement);"
+                + "var bb=getComputedStyle(document.body);"
+                + "var locked=(hh.overflowY==='hidden'||bb.overflowY==='hidden');"
+                + "var taller=document.documentElement.scrollHeight>vh+8;"
+                + "if(locked&&taller){"
+                + "document.documentElement.style.overflowY='auto';"
+                + "document.body.style.overflowY='auto';"
+                + "n++;"
+                + "}"
+                + "}catch(e){}"
+                + "}"
+                + "if(n>0){try{window.dispatchEvent(new Event('resize'))}catch(e){}}"
+                + "return n;"
+                + "}"
+                + "var t=null;"
+                + "function later(){if(t){return;}t=setTimeout(function(){t=null;rescue();},600);}"
+                + "rescue();"
+                + "setTimeout(rescue,300);"
+                + "setTimeout(rescue,1200);"
+                + "setTimeout(rescue,2500);"
+                + "try{"
+                + "new MutationObserver(later).observe(document.body,{childList:true,subtree:true});"
+                + "}catch(e){}"
+                + "}catch(e){}})()";
+    }
+}

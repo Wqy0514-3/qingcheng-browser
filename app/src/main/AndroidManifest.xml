@@ -1,0 +1,275 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 上网必须的联网权限 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 读取网络状态，用来在断网时给出提示 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 允许 App 调起"安装应用"界面（下载完 APK 后安装） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 扫一扫要用相机 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!--
+      通知（也就是"消息推送"）：安卓 13 起要用户明确同意才能发通知，
+      不同意的话下载完成、有新版本这些提醒都发不出去
+    -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!--
+      扫码识别到 WiFi 二维码后，把网络保存进系统 WLAN / 连接它。
+      安卓 13 起系统给这类操作单独的权限「附近的 WLAN 设备」，
+      neverForLocation 表示不拿它去推断位置，用户看到弹窗也更容易同意。
+    -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="33" />
+    <!-- 连接 WiFi 需要这几个权限 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- 有些手机在连接 WiFi 时还会检查位置权限。
+         注意：安卓 12（API 31）起，系统要求 FINE 和 COARSE 一起声明，
+         只声明 FINE 会导致定位权限申请被系统直接忽略（扫码连 WiFi 会失败）。 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!--
+      安卓 9 及以下保存文件（图片进相册、文件进下载目录）需要写外部存储权限。
+      安卓 10 开始改用 MediaStore 机制，不再需要这个权限，
+      所以这里用 maxSdkVersion 限制它只在老系统上生效。
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!--
+      说明：v1.0.4 起下载管理只读「青橙自己下载/保存」的文件（记录存在 App 私有目录里），
+      不再扫描手机「下载」文件夹，因此不再申请「所有文件访问」这个特殊权限。
+    -->
+
+    <!-- 手机没有相机也不影响使用其它功能，所以相机不是必需的 -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+
+    <!-- 安卓 11+ 的包可见性声明，不写的话可能找不到安装器 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+        <!-- 点邮箱要调起邮件 App（官网页面是用青橙浏览器自己打开的，不需要声明浏览器） -->
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
+        android:theme="@style/Theme.QCBrowser">
+
+        <!-- 主界面：首页 / 设置 / 自定义小程序 三个页面都在这里切换 -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 浏览页面：用 WebView 打开网页 -->
+        <!-- configChanges 里加了 screenLayout/smallestScreenSize，
+             这样切换横屏时不会重建页面，浏览进度和网页状态都保留 -->
+        <!--
+          下面这个 intent-filter 是"申请成为默认浏览器"的关键：
+          它告诉系统"青橙能打开 http/https 网页"，用户才能在系统里
+          把青橙选成默认浏览器。选成默认后，别的 App 里的网页链接
+          就会直接由这个页面打开。
+        -->
+        <activity
+            android:name=".BrowserActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          文件查看页：专门处理各类文件。
+          注意：这些文件类型的声明必须和浏览页分开！
+          安卓 12 开始，系统检查"能不能当默认浏览器"时，
+          会检查浏览页的 intent-filter，如果上面挂着文件类型的声明，
+          系统可能挑到那一个去校验，结果判定不合格，申请会静默失败。
+        -->
+        <activity
+            android:name=".FileActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode">
+            <!--
+              各类文件：这样在微信、QQ 等 App 里点"用其他应用打开"时，
+              列表里就能看到青橙浏览器。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <!-- 文本类 -->
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="text/css" />
+                <data android:mimeType="text/csv" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="text/markdown" />
+                <data android:mimeType="text/javascript" />
+                <data android:mimeType="text/rtf" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/javascript" />
+                <data android:mimeType="application/x-javascript" />
+                <!-- 图片类 -->
+                <data android:mimeType="image/jpeg" />
+                <data android:mimeType="image/png" />
+                <data android:mimeType="image/gif" />
+                <data android:mimeType="image/webp" />
+                <data android:mimeType="image/bmp" />
+                <data android:mimeType="image/svg+xml" />
+                <data android:mimeType="image/x-icon" />
+                <!-- PDF -->
+                <data android:mimeType="application/pdf" />
+                <!-- APK 安装包：选了青橙就直接进入安装流程 -->
+                <data android:mimeType="application/vnd.android.package-archive" />
+                <!-- Word -->
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <!-- Excel -->
+                <data android:mimeType="application/vnd.ms-excel" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <!-- PPT -->
+                <data android:mimeType="application/vnd.ms-powerpoint" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+                <!-- 其他 Office 格式 -->
+                <data android:mimeType="application/rtf" />
+                <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="application/vnd.oasis.opendocument.text" />
+                <data android:mimeType="application/vnd.oasis.opendocument.spreadsheet" />
+                <data android:mimeType="application/vnd.oasis.opendocument.presentation" />
+                <!-- 压缩包 -->
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-tar" />
+                <data android:mimeType="application/gzip" />
+                <data android:mimeType="application/x-7z-compressed" />
+                <!-- 音视频：手机浏览器能播的，青橙也能播 -->
+                <data android:mimeType="video/mp4" />
+                <data android:mimeType="video/webm" />
+                <data android:mimeType="video/3gpp" />
+                <data android:mimeType="audio/mpeg" />
+                <data android:mimeType="audio/mp4" />
+                <data android:mimeType="audio/ogg" />
+                <data android:mimeType="audio/wav" />
+                <!--
+                  微信把安装包改名成 xxx.apk.1 之后，系统按后缀认不出具体类型，
+                  会当成"未知的二进制文件"。这里也认下来，
+                  才能在微信的"用其他应用打开"列表里看到青橙，
+                  青橙再把 .apk.1 还原成 .apk 进入安装流程。
+                -->
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+
+            <!--
+              兜底的"什么文件都能接"过滤器。
+              微信发 .apk.1 之类的文件时，有的版本给的类型五花八门
+              （有的是 application/octet-stream，有的干脆不给类型），
+              上面那串列举可能一个都匹配不上。
+              这里再声明一个通配的，保证任何本地文件都能在
+              "用其他应用打开"里看到青橙浏览器。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- 历史记录页：从「设置 → 历史记录」进来 -->
+        <activity
+            android:name=".HistoryActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!--
+          音视频播放页：文件页、下载管理里的 mp3/mp4 等直接在这里播放。
+          旋转不重建页面，播放不会被切横屏打断。
+        -->
+        <activity
+            android:name=".MediaActivity"
+            android:theme="@style/Theme.QCBrowser.Player"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize" />
+
+        <!-- 下载管理页：从「设置 → 下载管理」进来 -->
+        <activity
+            android:name=".DownloadsActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- 自定义搜索源页：从「设置 → 自定义搜索源」进来 -->
+        <activity
+            android:name=".EnginesActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- 关于青橙页：从「设置 → 关于 → 关于青橙」进来 -->
+        <activity
+            android:name=".AboutActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!--
+          扫一扫页：青橙自己的相机取景页。
+          相比库里自带的页，这里多了「相册识别图片里的二维码」和「补光灯」。
+        -->
+        <activity
+            android:name=".QrScanActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:theme="@style/Theme.QCBrowser.Scan" />
+
+        <!--
+      扫码页用的相机界面（ZXing 库自带的）。
+      必须在这里声明，否则一点"扫一扫"就提示找不到页面。
+      库自己写的是固定横屏，这里用 tools:replace 改成跟随手机方向，
+      这样竖着拿手机扫码也正常。
+    -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="fullSensor"
+            android:stateNotNeeded="true"
+            tools:replace="android:screenOrientation" />
+
+        <!--
+          FileProvider：把转换后的安装包（.apk.1 还原成 .apk）安全地交给系统安装器。
+          安卓 7 以后不允许跨应用传 file:// 地址，只能用这种 content:// 方式。
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+
+</manifest>

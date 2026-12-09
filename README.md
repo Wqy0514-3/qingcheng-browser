@@ -8,7 +8,7 @@
 
 当前版本：**v1.0.35（versionCode 63）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
-[下载安装包](release/qingcheng-browser-v1.0.35.apk) · [更新日志](CHANGELOG.md) · [许可证 GPL-3.0](LICENSE)
+[下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [许可证 GPL-3.0](LICENSE)
 
 ---
 
@@ -68,6 +68,53 @@
 - WebView 预热：首页首帧后预建一个隐藏 WebView，网页打开快约 1 秒（`WebViewWarmer`）
 - 启动时检查更新（`UpdateChecker`）
 - 网页分享（`ShareUtils`，系统 `ACTION_SEND`，无需微信 SDK）
+
+---
+
+## 安装
+
+支持 **Android 7.0（API 24）及以上**，安装包约 3.2 MB。
+
+1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.0.35.apk`
+2. 点击下载好的文件 → 系统提示「禁止安装未知来源应用」时，点「设置」把**允许安装未知应用**打开，再返回继续
+3. 安装完成，桌面出现「青橙浏览器」图标
+
+> 从 Releases 下载的包 SHA-256 为 `2f32c4de4017904d2868c2b8b9b0a633915382cbf1b0ef9aa4bc5d05b30261d3`。
+> 校验方法：`certutil -hashfile 文件名 SHA256`（Windows）或 `sha256sum 文件名`（macOS/Linux）。
+
+### 微信下载的安装包变成 `.apk.1` 怎么装
+
+用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.0.35.apk.1` —— 微信给后缀偷偷加了个 `.1`，
+目的是防止「点一下就直接安装」。系统此时认不出这是安装包，所以点了没反应、或者提示打不开。
+**文件内容完全没坏，把结尾的 `.1` 删掉就能装。**
+
+**方法一：手机文件管理器重命名（推荐）**
+
+1. 打开**系统自带的**「文件管理」（不是微信里的文件预览）
+2. 找到文件位置：
+   - 微信 8.x：`内部存储 / Android/data/com.tencent.mm/MicroMsg/Download/`
+   - 旧版微信：`内部存储 / tencent/MicroMsg/Download/`
+3. 长按 `qingcheng-browser-v1.0.35.apk.1` → **重命名** → 删掉末尾的 `.1`，让它变成 `qingcheng-browser-v1.0.35.apk`
+4. 点这个文件 → 允许「安装未知应用」→ 安装
+
+**方法二：微信里另存到手机**
+
+微信里打开该文件 → 右上角「···」→「保存到手机」，然后到 `内部存储 / Download/` 找，
+同样重命名去掉 `.1` 后安装。
+
+**方法三：用电脑下载再传过去（最省事）**
+
+电脑打开 Releases 页面下载，用数据线、QQ、网盘或「文件传输助手」传到手机 ——
+注意**用微信传同样会被加 `.1`**，用数据线或网盘传则不会。
+
+**装不上时按这个顺序排查**
+
+| 现象 | 原因与处理 |
+|---|---|
+| 提示「解析包错误」 | 后缀还是 `.apk.1`，或文件没下完整（重新下载，核对 SHA-256） |
+| 提示「应用未安装」 | 手机上已有同包名但签名不同的旧版，先卸载旧版再装 |
+| 提示「禁止安装」且找不到开关 | 小米关闭「纯净模式」、华为关闭「纯净模式/外部来源应用检查」、OPPO/vivo 在「安装未知应用」里单独授权文件管理器 |
+| 文件管理器里进不去 `Android/data` | Android 11+ 的系统限制，改用系统「文件」应用，或直接用方法三 |
 
 ---
 
@@ -175,6 +222,20 @@ qingcheng-browser/
 - 代码能通过 `./gradlew assembleRelease`
 - 没有硬编码的密钥、密码、私有服务器地址
 - 涉及 WebView 行为的改动，说明在 Android 9 / 12 / 14 上的实际表现（WebView 版本差异很大）
+
+---
+
+## 联系作者
+
+| 方式 | 地址 | 适合 |
+|---|---|---|
+| 📮 邮箱 | **qy@qycn.cc** | 商务合作、授权咨询、无法公开讨论的问题 |
+| 🐛 Issues | [提交 Issue](https://github.com/Wqy0514-3/qingcheng-browser/issues) | 功能建议、Bug 反馈（优先走这里，便于别人检索） |
+| 🌐 官网 | [qy69.cn](https://qy69.cn) | 下载最新版本 |
+
+开发者：蒙阴乾羽网络科技有限公司
+
+> 反馈问题时请附上：手机型号 + Android 版本 + 复现步骤；涉及网页显示错乱，再补一句该网页地址。
 
 ---
 

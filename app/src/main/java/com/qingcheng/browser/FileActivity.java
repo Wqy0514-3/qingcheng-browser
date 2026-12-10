@@ -265,11 +265,44 @@ public class FileActivity extends AppCompatActivity {
             deskMouse.detach();
             deskMouse = null;
         }
+        // 以前这里没有销毁 WebView：每看一个文件就留下一个内核页面，
+        // 浏览十几个 PDF / 图片之后内存会上到几百 MB，再打开网页就容易白屏。
+        // 现在和浏览页一样，先摘离窗口再销毁。
+        if (webView != null) {
+            try {
+                ViewGroup parent = (ViewGroup) webView.getParent();
+                if (parent != null) {
+                    parent.removeView(webView);
+                }
+                webView.stopLoading();
+                webView.loadUrl("about:blank");
+                webView.setWebViewClient(null);
+                webView.destroy();
+            } catch (Throwable ignored) {
+            }
+            webView = null;
+        }
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         try {
             WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
                     .show(WindowInsetsCompat.Type.statusBars());
         } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (webView != null) {
+            webView.onPause();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
         }
     }
 

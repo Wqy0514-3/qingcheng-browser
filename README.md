@@ -6,7 +6,7 @@
 
 单 Activity 风格、无广告 SDK、无统计上报，依赖只有 AndroidX 和 ZXing，**可以完全离线构建**。
 
-当前版本：**v1.0.35（versionCode 63）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
+当前版本：**v1.0.36（versionCode 64）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
 [下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [许可证 GPL-3.0](LICENSE)
 
@@ -18,9 +18,15 @@
 |---|---|
 | ![首页](docs/screenshots/home.png) | ![设置](docs/screenshots/settings.png) |
 
-| 快捷入口 | 应用图标 |
+| 快捷入口 | 历史记录 |
 |---|---|
-| ![快捷入口](docs/screenshots/quick-entry.png) | ![图标](docs/screenshots/app-icon.png) |
+| ![快捷入口](docs/screenshots/quick-entry.png) | ![历史记录](docs/screenshots/history.png) |
+
+| 电脑版网页（横屏 + 触控板光标） | 应用图标 |
+|---|---|
+| ![电脑版网页](docs/screenshots/browser-desktop.png) | ![图标](docs/screenshots/app-icon.png) |
+
+> 以上截图取自 v1.0.36（Android 12 模拟器）。
 
 ---
 
@@ -68,7 +74,10 @@
 - 表单记忆：按域名记住账号/密码/手机号，加载和聚焦时自动填（密码 XOR + Base64 存本地；
   无痕模式跳过；菜单可清除本站记录）
 - 通知权限引导（Android 13+ 权限申请，被拒后限频引导）
-- WebView 预热：首页首帧后预建一个隐藏 WebView，网页打开快约 1 秒（`WebViewWarmer`）
+- WebView 预热：首页首帧后预建一个隐藏 WebView，网页打开快约 1 秒（`WebViewWarmer`）；
+  进入浏览页后立刻释放这个预热实例，不会同时占着两份内核页面
+- 加载保护：网站证书有问题时提示原因并让用户决定是否继续；超过 25 秒没有进展会给出
+  超时说明和「重新加载」，不会永远卡在某个进度
 - 启动时检查更新（`UpdateChecker`）
 - 网页分享（`ShareUtils`，系统 `ACTION_SEND`，无需微信 SDK）
 
@@ -76,18 +85,18 @@
 
 ## 安装
 
-支持 **Android 7.0（API 24）及以上**，安装包约 3.2 MB。
+支持 **Android 7.0（API 24）及以上**，安装包约 3.0 MB。
 
-1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.0.35.apk`
+1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.0.36.apk`
 2. 点击下载好的文件 → 系统提示「禁止安装未知来源应用」时，点「设置」把**允许安装未知应用**打开，再返回继续
 3. 安装完成，桌面出现「青橙浏览器」图标
 
-> 从 Releases 下载的包 SHA-256 为 `2f32c4de4017904d2868c2b8b9b0a633915382cbf1b0ef9aa4bc5d05b30261d3`。
+> 从 Releases 下载的包 SHA-256 为 `fddf4cb3e223a7be6af1e9f9159b22642f2b62a301625b76ba4a491be3fee317`。
 > 校验方法：`certutil -hashfile 文件名 SHA256`（Windows）或 `sha256sum 文件名`（macOS/Linux）。
 
 ### 微信下载的安装包变成 `.apk.1` 怎么装
 
-用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.0.35.apk.1` —— 微信给后缀偷偷加了个 `.1`，
+用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.0.36.apk.1` —— 微信给后缀偷偷加了个 `.1`，
 目的是防止「点一下就直接安装」。系统按后缀认不出这是安装包，所以点了没反应、或者提示打不开。
 **文件内容完全没坏，青橙浏览器可以直接装它，不需要改名。**
 
@@ -99,7 +108,7 @@
 1. 微信里打开这个文件 → 右上角「···」→ **「用其他应用打开」**
    （有的微信版本是点文件后底部直接出现「其他应用打开」）
 2. 在列表里选 **青橙浏览器**
-3. 青橙会把文件还原成 `qingcheng-browser-v1.0.35.apk` 并复制到自己的缓存，
+3. 青橙会把文件还原成 `qingcheng-browser-v1.0.36.apk` 并复制到自己的缓存，
    然后直接拉起系统安装界面
 4. 第一次会弹「需要授权」——点「去开启」，允许「青橙浏览器」安装未知来源的应用，返回后即开始安装
 
@@ -172,7 +181,7 @@ qingcheng-browser/
 │   └── src/main/
 │       ├── AndroidManifest.xml         # 权限、FileProvider、Activity 声明
 │       ├── assets/                     # docx_view.html + mammoth（docx 渲染）
-│       ├── java/com/qingcheng/browser/ # 29 个类，约 1.4 万行
+│       ├── java/com/qingcheng/browser/ # 29 个类，约 1.46 万行
 │       └── res/                        # 布局、图标、字符串
 ├── gradle/wrapper/                     # Gradle 8.10.2 wrapper
 ├── release/                            # 编译好的安装包

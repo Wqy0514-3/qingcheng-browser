@@ -35,10 +35,44 @@ public final class WebViewWarmer {
     private static WebView warmer;
     /** 是否已经安排过（避免反复排队） */
     private static boolean started;
+    /** 还没执行的那次预热（释放时要能取消掉，否则会白建一个隐藏 WebView） */
+    private static Runnable pending;
+    /** 主线程 Handler，预热和取消都走它 */
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     /** 延后多久开始预热：先让首页把首帧画出来，别和首页抢 CPU */
-    private static final long START_DELAY = 500L;
+    private static final long START_DELAY = 300L;
 
     private WebViewWarmer() {
+    }
+
+    /**
+     * 释放预热用的 WebView。
+     *
+     * 浏览页真正创建 WebView 之后，这个隐藏实例就没有意义了，
+     * 留着只会让进程里同时存在两个内核页面。销毁它不会让内核退出，
+     * 后续新建的 WebView 依然是热的（这才是预热的目的）。
+     */
+    public static void release() {
+        // 还没开始预热（用户点得很快）：把排队的任务取消，别再建了
+        if (pending != null) {
+            MAIN.removeCallbacks(pending);
+            pending = null;
+        }
+        WebView w = warmer;
+        warmer = null;
+        started = false;
+        if (w == null) {
+            return;
+        }
+        try {
+            w.stopLoading();
+            w.setWebViewClient(null);
+            w.setWebChromeClient(null);
+            w.loadUrl("about:blank");
+            w.destroy();
+        } catch (Throwable ignored) {
+            // 个别机型销毁时会抛异常，忽略即可，不影响正常浏览
+        }
     }
 
     /** 在首页启动时调用一次即可（内部会自己延后、自己防重） */
@@ -48,7 +82,11 @@ public final class WebViewWarmer {
         }
         started = true;
         final Context app = context.getApplicationContext();
-        new Handler(Looper.getMainLooper()).postDelayed(() -> create(app), START_DELAY);
+        pending = () -> {
+            pending = null;
+            create(app);
+        };
+        MAIN.postDelayed(pending, START_DELAY);
     }
 
     /** 真正创建预热用的 WebView（必须在主线程） */

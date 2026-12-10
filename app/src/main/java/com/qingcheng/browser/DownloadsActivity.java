@@ -88,10 +88,17 @@ public class DownloadsActivity extends AppCompatActivity {
         findViewById(R.id.btn_downloads_back).setOnClickListener(v -> finish());
         findViewById(R.id.btn_clear_downloads).setOnClickListener(v -> confirmClearAll());
 
-        // 老版本只把记录留在系统下载器里，这里补一次本地存档，免得升级后列表变空
-        DownloadStore.migrateLegacy(this, downloadManager);
-
-        buildTabs();
+        // 老版本只把记录留在系统下载器里，这里补一次本地存档，免得升级后列表变空。
+        // 这个动作要读本地记录、再逐条问系统下载器，放到后台做，
+        // 页面先显示出来，不因为「整理旧记录」卡住打开速度。
+        final DownloadManager dm = downloadManager;
+        new Thread(() -> {
+            try {
+                DownloadStore.migrateLegacy(getApplicationContext(), dm);
+            } catch (Exception ignored) {
+            }
+            runOnUiThread(this::buildTabs);
+        }, "qc-dl-migrate").start();
     }
 
     @Override
@@ -148,10 +155,33 @@ public class DownloadsActivity extends AppCompatActivity {
 
     /** 读取自己的下载记录，筛选出当前分类的，并显示出来 */
     private void refreshList() {
-        listView.removeAllViews();
-        List<DownloadStore.Entry> items = queryDownloads();
+        // 每条记录都要回系统下载器/媒体库问一次（跨进程调用），
+        // 记录多的时候在主线程做会让页面明显卡一下。放后台查，查完再画。
+        final int tab = currentTab;
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            List<DownloadStore.Entry> items;
+            try {
+                items = queryDownloads(app, tab);
+            } catch (Exception e) {
+                items = new ArrayList<>();
+            }
+            final List<DownloadStore.Entry> data = items;
+            runOnUiThread(() -> {
+                // 期间用户可能切了分类或已经退出，丢弃这次结果
+                if (isFinishing() || isDestroyed() || tab != currentTab) {
+                    return;
+                }
+                renderList(data);
+            });
+        }, "qc-dl-list").start();
+    }
 
-        if (items.isEmpty()) {
+    /** 把查好的记录画到列表上（主线程） */
+    private void renderList(List<DownloadStore.Entry> items) {
+        listView.removeAllViews();
+
+        if (items == null || items.isEmpty()) {
             emptyView.setVisibility(View.VISIBLE);
             listView.setVisibility(View.GONE);
             return;
@@ -170,11 +200,11 @@ public class DownloadsActivity extends AppCompatActivity {
      * 数据只来自 {@link DownloadStore}——青橙自己下载、自己保存的文件。
      * 不再扫描系统「下载」文件夹，也看不到别的应用下载的东西。
      */
-    private List<DownloadStore.Entry> queryDownloads() {
+    private List<DownloadStore.Entry> queryDownloads(android.content.Context ctx, int tab) {
         List<DownloadStore.Entry> result = new ArrayList<>();
-        for (DownloadStore.Entry e : DownloadStore.visible(this)) {
+        for (DownloadStore.Entry e : DownloadStore.visible(ctx)) {
             e.type = guessType(e.name, e.mime);
-            if (currentTab == TAB_ALL || currentTab == e.type) {
+            if (tab == TAB_ALL || tab == e.type) {
                 result.add(e);
             }
         }

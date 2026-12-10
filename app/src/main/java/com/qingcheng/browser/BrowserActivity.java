@@ -15,11 +15,13 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.InputType;
@@ -37,6 +39,7 @@ import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
+import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -152,6 +155,23 @@ public class BrowserActivity extends AppCompatActivity {
     private static final int WATCHDOG_STALL_LIMIT = 20;
     // 最近一次加载的网址，出错重试时要用
     private String lastUrl = "";
+
+    // ---------- 加载看门狗（v1.0.36） ----------
+    // 网页有时候会「卡在 30% / 40% 一直转」：服务器握手失败、某个资源永远不返回、
+    // 证书有问题被内核静默拒绝……这些情况下 onPageFinished 根本不会来，
+    // 进度条就一直停在那里，用户看到的就是一个永远打不开的白屏。
+    // 这里自己计时：超过 LOAD_TIMEOUT_MS 还没完成，就把进度条收掉并按情况给提示，
+    // 至少让用户知道发生了什么、能点「重新加载」。
+    private static final long LOAD_TIMEOUT_MS = 25_000L;
+    private final Handler loadHandler = new Handler(Looper.getMainLooper());
+    private boolean pageLoading = false;      // 当前是否还在加载主文档
+    private int lastProgress = 0;             // 内核最后一次报的进度（0~100）
+    private long loadStartedAt = 0L;          // 本次加载开始时间（uptime，不受改时间影响）
+    // 进度条上一次真正 setProgress 的值：内核会以很小的间隔连续回调，
+    // 每次都重绘会让页面刚出现时掉帧，这里合并一下
+    private int shownProgress = -1;
+    // SSL 证书问题只问用户一次，后续子资源的同类错误直接取消，避免连环弹窗
+    private boolean sslPromptShown = false;
     // 当前实际生效的是不是电脑版（用来和设置里的开关对比）
     private boolean appliedDesktop = false;
     // 是否需要在页面加载完后把缓存模式改回正常
@@ -181,6 +201,11 @@ public class BrowserActivity extends AppCompatActivity {
 
         prefs = new Prefs(this);
         downloadManager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+
+        // 真正的网页容器马上要建起来了，首页那个「预热用」的隐藏 WebView 已经没用了。
+        // 及时释放它，避免同时存在两个内核页面（低端机上等于白白多占几十 MB，
+        // 系统内存紧张时会把我们这个页面回收掉，表现出来就是「开网页白屏」）。
+        WebViewWarmer.release();
 
         webView = findViewById(R.id.webview);
         // 电脑版的初始缩放依赖 WebView 的真实宽度，而 onCreate 时它还没布局
@@ -566,7 +591,7 @@ public class BrowserActivity extends AppCompatActivity {
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 lastUrl = url;
                 errorPanel.setVisibility(View.GONE);    // 开始加载就把错误页收起来
-                progress.setVisibility(View.VISIBLE);
+                beginLoadWatch();                        // 开始计时，防止永远卡在某个进度
                 // 顶部网址框跟着显示新的网址
                 refreshUrlBar(url);
                 // 电脑版：尽早把视口改成电脑宽度，页面才能按电脑窗口宽度排版。
@@ -590,7 +615,7 @@ public class BrowserActivity extends AppCompatActivity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                progress.setVisibility(View.GONE);
+                endLoadWatch();
                 // 记一条浏览记录（无痕模式下 Prefs 内部会自动跳过）。
                 // 放到后台线程写：这一下要读一遍、拼一遍、写一遍本地文件，
                 // 页面刚画出来最不该在主线程上做磁盘 IO。
@@ -633,8 +658,49 @@ public class BrowserActivity extends AppCompatActivity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 // 只处理主页面加载失败，图片等小资源失败不打扰用户
                 if (request.isForMainFrame()) {
-                    showError(String.valueOf(error.getDescription()));
+                    endLoadWatch();
+                    showError(describeNetError(error));
                 }
+            }
+
+            /**
+             * 网站证书有问题（过期、域名不匹配、自签名、系统时间不对……）。
+             *
+             * 这是「网页打不开、进度条卡在 30% 左右」最常见的原因之一：
+             * WebView 默认遇到证书错误会直接取消加载，而且 **不会** 回调
+             * onReceivedError —— 页面就停在一片白屏上，用户完全不知道发生了什么。
+             *
+             * 现在的做法：停下来，把原因说清楚，让用户自己决定要不要继续访问
+             * （和电脑浏览器的「高级 → 继续前往」一致）。默认不信任，绝不静默放行。
+             */
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                endLoadWatch();
+                if (sslPromptShown) {
+                    // 同一个页面后续的子资源证书错误：直接取消，不再连环弹窗
+                    handler.cancel();
+                    return;
+                }
+                sslPromptShown = true;
+                final SslErrorHandler h = handler;
+                QCDialog.confirm(BrowserActivity.this, "网站证书有问题",
+                        describeSslError(error)
+                                + "\n\n继续访问有被窃听或篡改的风险。只有你确定这个网站可信时才继续。",
+                        "继续访问", "返回",
+                        () -> {
+                            try {
+                                h.proceed();
+                                beginLoadWatch();
+                            } catch (Exception ignored) {
+                            }
+                        },
+                        () -> {
+                            try {
+                                h.cancel();
+                            } catch (Exception ignored) {
+                            }
+                            showError("网站的安全证书不受信任，已停止加载");
+                        });
             }
 
             @Override
@@ -645,7 +711,9 @@ public class BrowserActivity extends AppCompatActivity {
                 // 404/403 页面（比如"没有权限""页面不存在"），
                 // 以前一律盖成青橙的错误页，用户会以为整个网站都挂了。
                 if (request.isForMainFrame() && errorResponse.getStatusCode() >= 500) {
-                    showError("服务器返回错误码 " + errorResponse.getStatusCode());
+                    endLoadWatch();
+                    showError("服务器返回错误码 " + errorResponse.getStatusCode()
+                            + "，网站暂时不可用");
                 }
             }
         });
@@ -654,8 +722,7 @@ public class BrowserActivity extends AppCompatActivity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
-                progress.setProgress(newProgress);
-                progress.setVisibility(newProgress >= 100 ? View.GONE : View.VISIBLE);
+                trackProgress(newProgress);
             }
 
             // 网页里的 alert()
@@ -1815,11 +1882,160 @@ public class BrowserActivity extends AppCompatActivity {
     }
 
     // ============================================================
+    //  加载看门狗（v1.0.36）：卡在某个进度时的兜底
+    // ============================================================
+
+    /** 开始一次主文档加载：重置进度、开始计时 */
+    private void beginLoadWatch() {
+        pageLoading = true;
+        lastProgress = 0;
+        shownProgress = -1;
+        loadStartedAt = SystemClock.uptimeMillis();
+        sslPromptShown = false;
+        progress.setIndeterminate(false);
+        progress.setProgress(0);
+        progress.setVisibility(View.VISIBLE);
+        loadHandler.removeCallbacks(loadTimeout);
+        loadHandler.postDelayed(loadTimeout, LOAD_TIMEOUT_MS);
+    }
+
+    /** 加载正常结束（或已判定失败）：收掉进度条、停止计时 */
+    private void endLoadWatch() {
+        pageLoading = false;
+        loadHandler.removeCallbacks(loadTimeout);
+        progress.setIndeterminate(false);
+        progress.setVisibility(View.GONE);
+    }
+
+    /**
+     * 进度更新。
+     *
+     * 内核在加载过程中会非常密集地回调（有时几十毫秒一次），
+     * 每次 setProgress 都要重绘那条进度条；页面此刻正在首屏渲染，
+     * 这点无谓的重绘会直接拖慢第一眼的响应。所以只有进度变化超过 2%
+     * 才真正更新一次，视觉上看不出差别。
+     */
+    private void trackProgress(int newProgress) {
+        lastProgress = newProgress;
+        if (newProgress >= 100) {
+            endLoadWatch();
+            return;
+        }
+        if (!pageLoading) {
+            // 有些页面（SPA、锚点跳转）不会再触发 onPageStarted，但进度还会回调，
+            // 这里补上"加载中"的状态，进度条不会永远藏着
+            beginLoadWatch();
+        }
+        if (shownProgress < 0 || Math.abs(newProgress - shownProgress) >= 2) {
+            shownProgress = newProgress;
+            progress.setIndeterminate(false);
+            progress.setProgress(newProgress);
+            progress.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /**
+     * 超时检查：25 秒还没加载完，就认为这次打开失败了。
+     *
+     * 分两种情况：
+     *   - 进度已经过 60%（内容基本出来了）：只把进度条收掉、轻提示一句，
+     *     不盖错误页——用户这时已经能看页面了，贸然盖一层反而更烦；
+     *   - 仍然停在很低的位置（白屏）：说明主文档根本没下来，显示错误页，
+     *     让用户能点「重新加载」。
+     */
+    private final Runnable loadTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (!pageLoading || isFinishing() || isDestroyed()) {
+                return;
+            }
+            long elapsed = SystemClock.uptimeMillis() - loadStartedAt;
+            if (elapsed < LOAD_TIMEOUT_MS) {
+                // 中途又被 beginLoadWatch 重置过，按新的起点重新等
+                loadHandler.postDelayed(this, LOAD_TIMEOUT_MS - elapsed);
+                return;
+            }
+            pageLoading = false;
+            progress.setVisibility(View.GONE);
+            if (lastProgress >= 60) {
+                // 页面大体已经能看了，别遮住它
+                revealWebViewNow();
+                Toast.makeText(BrowserActivity.this,
+                        "网络较慢，页面还没完全加载完，可以稍等或刷新试试",
+                        Toast.LENGTH_LONG).show();
+            } else {
+                showError("打开超时（已等待 25 秒）。可能是网络慢、网站无响应，"
+                        + "或这个网址需要更长时间");
+            }
+        }
+    };
+
+    /**
+     * 把内核的网络错误码翻译成用户能看懂的话。
+     * 之前直接把 error.getDescription() 丢给用户，是一串英文（net::ERR_...），
+     * 看着像程序崩溃信息。
+     */
+    private String describeNetError(WebResourceError error) {
+        if (error == null) {
+            return "无法打开这个网页";
+        }
+        switch (error.getErrorCode()) {
+            case WebViewClient.ERROR_HOST_LOOKUP:
+                return "找不到这个网站（域名解析失败）。请检查网址是否写对、网络是否正常";
+            case WebViewClient.ERROR_CONNECT:
+                return "连接不上服务器。网站可能暂时不可用，或当前网络限制了它";
+            case WebViewClient.ERROR_TIMEOUT:
+                return "连接超时。网络太慢或网站没有响应";
+            case WebViewClient.ERROR_FAILED_SSL_HANDSHAKE:
+                return "和网站的安全连接建立失败（证书或加密协议不兼容）";
+            case WebViewClient.ERROR_UNSUPPORTED_SCHEME:
+                return "这个链接的类型青橙不认识，无法打开";
+            case WebViewClient.ERROR_BAD_URL:
+                return "网址格式不对，无法打开";
+            case WebViewClient.ERROR_FILE_NOT_FOUND:
+                return "服务器上找不到这个页面";
+            case WebViewClient.ERROR_TOO_MANY_REQUESTS:
+                return "请求太频繁，被网站暂时拒绝了，请稍后再试";
+            case WebViewClient.ERROR_UNSAFE_RESOURCE:
+                return "网站包含不安全的资源，已被拦截";
+            default:
+                String desc = String.valueOf(error.getDescription());
+                return desc.isEmpty() ? "无法打开这个网页" : desc;
+        }
+    }
+
+    /** 把 SSL 错误翻译成用户能看懂的话 */
+    private String describeSslError(SslError error) {
+        if (error == null) {
+            return "这个网站的安全证书有问题。";
+        }
+        switch (error.getPrimaryError()) {
+            case SslError.SSL_EXPIRED:
+                return "这个网站的证书已经过期。";
+            case SslError.SSL_NOTYETVALID:
+                return "这个网站的证书还没生效（也可能是手机时间不准）。";
+            case SslError.SSL_IDMISMATCH:
+                return "证书上的域名和这个网址不一致。";
+            case SslError.SSL_UNTRUSTED:
+                return "证书不是受信任的机构签发的（常见于自建网站、学校/单位内网）。";
+            case SslError.SSL_DATE_INVALID:
+                return "证书的日期无效，请检查手机的系统时间是否正确。";
+            case SslError.SSL_INVALID:
+                return "证书内容有错误，无法验证。";
+            default:
+                return "无法验证这个网站的安全证书。";
+        }
+    }
+
+    // ============================================================
     //  自定义错误页
     // ============================================================
 
     /** 用 App 自己的页面告诉用户"打不开"，替代 WebView 自带的错误页 */
     private void showError(String reason) {
+        loadHandler.removeCallbacks(loadTimeout);
+        pageLoading = false;
+        progress.setIndeterminate(false);
         progress.setVisibility(View.GONE);
         // 打不开就别把网页藏着（首屏门控），否则错误页下面是一片空白
         revealWebViewNow();
@@ -1828,7 +2044,7 @@ public class BrowserActivity extends AppCompatActivity {
         if (!lastUrl.isEmpty()) {
             sb.append("\n").append(lastUrl);
         }
-        sb.append("\n请检查网络连接后重试");
+        sb.append("\n\n可以点下面的「重新加载」再试一次");
         tvErrorDesc.setText(sb.toString());
         errorPanel.setVisibility(View.VISIBLE);
     }
@@ -2855,6 +3071,12 @@ public class BrowserActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
 
+        // 页面重新回到前台：恢复网页里的动画、定时器。
+        // 和 onPause 里的 onPause() 配套，切到别的应用时网页不再空转耗电
+        if (webView != null) {
+            webView.onResume();
+        }
+
         // 监听"电脑版开关变化"，设置页一改，这里立刻生效
         if (modeReceiver == null) {
             modeReceiver = new BroadcastReceiver() {
@@ -2906,6 +3128,13 @@ public class BrowserActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         super.onPause();
+
+        // 离开前台时让网页停一下（页面不出图、JS 定时器降频），省电也省内存；
+        // 回到前台在 onResume 里恢复
+        if (webView != null) {
+            webView.onPause();
+        }
+
         if (downloadReceiver != null) {
             try {
                 unregisterReceiver(downloadReceiver);
@@ -3004,15 +3233,29 @@ public class BrowserActivity extends AppCompatActivity {
         if (videoFullscreen) {
             exitVideoFullscreen();
         }
+        // 停掉加载看门狗，避免 Activity 已销毁后还去碰进度条
+        loadHandler.removeCallbacksAndMessages(null);
         // 及时销毁 WebView，避免内存泄漏
         if (deskMouse != null) {
             deskMouse.detach();
             deskMouse = null;
         }
         if (webView != null) {
-            webView.stopLoading();
-            webView.setWebViewClient(null);
-            webView.destroy();
+            // 先摘离窗口再销毁：直接 destroy 会让内核在一个仍然挂着的视图上收尾，
+            // 个别机型会留下一个白屏窗口或抛 "WebView was not destroyed" 警告
+            try {
+                ViewGroup parent = (ViewGroup) webView.getParent();
+                if (parent != null) {
+                    parent.removeView(webView);
+                }
+                webView.stopLoading();
+                webView.loadUrl("about:blank");
+                webView.setWebChromeClient(null);
+                webView.setWebViewClient(null);
+                webView.destroy();
+            } catch (Throwable ignored) {
+                // 已经在销毁流程里了，忽略
+            }
             webView = null;
         }
         super.onDestroy();

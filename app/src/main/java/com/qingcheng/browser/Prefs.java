@@ -379,11 +379,26 @@ public class Prefs {
         }
     }
 
+    /**
+     * 浏览记录的内存缓存。
+     *
+     * 首页 onResume 会同时刷新「最近访问」和「历史记录条数」，
+     * 以前这两处各调一次 getHistory()：SharedPreferences 要读一遍、
+     * 字符串要 split 两遍、每条记录再解析一次。记录少时看不出来，
+     * 但每次回首页都白做一遍。缓存之后只有数据变了才重新解析。
+     */
+    private volatile List<HistoryItem> historyCache;
+
     /** 读取全部浏览记录，最新的一条排在最前面 */
     public List<HistoryItem> getHistory() {
+        List<HistoryItem> cached = historyCache;
+        if (cached != null) {
+            return cached;
+        }
         List<HistoryItem> list = new ArrayList<>();
         String raw = sp.getString(K_HISTORY, "");
-        if (raw.isEmpty()) {
+        if (raw == null || raw.isEmpty()) {
+            historyCache = list;
             return list;
         }
         String[] rows = raw.split(RS);
@@ -402,6 +417,7 @@ public class Prefs {
                 // 时间字段坏了就忽略这一条
             }
         }
+        historyCache = list;
         return list;
     }
 
@@ -446,6 +462,7 @@ public class Prefs {
 
     /** 清空全部浏览记录 */
     public void clearHistory() {
+        historyCache = null;
         sp.edit().putString(K_HISTORY, "").apply();
     }
 
@@ -458,6 +475,8 @@ public class Prefs {
             }
             sb.append(it.title).append(FS).append(it.url).append(FS).append(it.time);
         }
+        // 先清缓存：写入之后主线程再读，一定是这次的新数据
+        historyCache = null;
         sp.edit().putString(K_HISTORY, sb.toString()).apply();
     }
 

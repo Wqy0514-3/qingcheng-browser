@@ -181,16 +181,23 @@ public final class DesktopFit {
                 + "return true;"
                 + "}catch(e){return false;}}"
                 + "fix();"
-                // 1) 监听 DOM 变化（页面自己插入/修改 meta 时立刻纠正）
+                // 1) 监听 DOM 变化（页面自己插入/修改 meta 时立刻纠正）。
+                //    注意要合并：动态页面（信息流、广告位）每秒可能改几十次 DOM，
+                //    每次都同步跑一遍 fix() 会明显抢走主线程，页面滚动都发涩。
+                //    这里改成 180ms 最多纠正一次。
+                + "var pending=false;"
+                + "function later(){if(pending){return;}pending=true;"
+                + "setTimeout(function(){pending=false;fix();},180);}"
                 + "try{"
-                + "new MutationObserver(function(){fix();})"
+                + "new MutationObserver(later)"
                 + ".observe(document.documentElement||document,"
                 + "{childList:true,subtree:true,attributes:true,attributeFilter:['content']});"
                 + "}catch(e){}"
-                // 2) 兜底轮询：前 3 秒密集一点（页面还在解析），之后降频
+                // 2) 兜底轮询：前 5 秒每 250ms 一次（页面还在解析），之后停止。
+                //    以前是 3 秒后改成永久每 1.2 秒跑一次，等于页面开着就一直有
+                //    一个定时器在跑；现在页面稳定后彻底不再打扰。
                 + "var n=0;"
-                + "var t=setInterval(function(){fix();"
-                + "if(++n>15){clearInterval(t);setInterval(fix,1200);}},200);"
+                + "var t=setInterval(function(){fix();if(++n>=20){clearInterval(t);}},250);"
                 + "}catch(e){}})()";
     }
 
@@ -214,7 +221,7 @@ public final class DesktopFit {
         }
         injectViewport(view);
         Handler h = new Handler(Looper.getMainLooper());
-        for (long delay : new long[]{120, 350, 800, 1600}) {
+        for (long delay : new long[]{150, 600, 1500}) {
             h.postDelayed(() -> injectViewport(view), delay);
         }
     }
@@ -282,7 +289,7 @@ public final class DesktopFit {
         }
         fit(view);
         Handler h = new Handler(Looper.getMainLooper());
-        for (long delay : new long[]{160, 420, 900}) {
+        for (long delay : new long[]{180, 700}) {
             h.postDelayed(() -> fit(view), delay);
         }
     }
@@ -403,7 +410,7 @@ public final class DesktopFit {
             return;
         }
         final Handler h = new Handler(Looper.getMainLooper());
-        final long deadline = System.currentTimeMillis() + 1500;
+        final long deadline = System.currentTimeMillis() + 1800;
         pollDesktopLayout(view, onReady, h, deadline);
     }
 
@@ -414,22 +421,26 @@ public final class DesktopFit {
             return;
         }
         final int minOk = (int) (LAYOUT_WIDTH * 0.7f);
-        view.evaluateJavascript(
-                "(function(){var d=document.documentElement;"
-                        + "return d?(d.clientWidth||0):0;})()",
-                value -> {
-                    double w = 0;
-                    try {
-                        w = Double.parseDouble(value == null ? "0"
-                                : value.replace("\"", "").trim());
-                    } catch (Exception ignored) {
-                    }
-                    if (w >= minOk || System.currentTimeMillis() > deadline) {
-                        onReady.run();
-                        return;
-                    }
-                    h.postDelayed(() -> pollDesktopLayout(view, onReady, h, deadline), 60);
-                });
+        String probe = "(function(){var d=document.documentElement;"
+                + "return d?(d.clientWidth||0):0;})()";
+        try {
+            view.evaluateJavascript(probe, value -> {
+                double w = 0;
+                try {
+                    w = Double.parseDouble(value == null ? "0"
+                            : value.replace("\"", "").trim());
+                } catch (Exception ignored) {
+                }
+                if (w >= minOk || System.currentTimeMillis() > deadline) {
+                    onReady.run();
+                    return;
+                }
+                h.postDelayed(() -> pollDesktopLayout(view, onReady, h, deadline), 110);
+            });
+        } catch (Throwable t) {
+            // WebView 正在销毁或内核不可用：立即显示页面，别把内容一直藏着
+            onReady.run();
+        }
     }
 
     /** 让页面按当前窗口尺寸重新量一次布局（有些站点的弹窗高度是 JS 算的） */

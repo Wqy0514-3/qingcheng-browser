@@ -323,7 +323,7 @@ public class MainActivity extends AppCompatActivity {
             tvVersion.setText("v" + info.versionName);
         } catch (Exception e) {
             // 极少数机型读不到包信息，就显示一个占位，不影响使用
-            tvVersion.setText("v1.0.10");
+            tvVersion.setText("v?");
         }
     }
 
@@ -1044,7 +1044,7 @@ public class MainActivity extends AppCompatActivity {
         switchDesktop.setOnCheckedChangeListener((btn, checked) -> {
             prefs.setDesktopMode(checked);
             Toast.makeText(this, checked
-                            ? "已开启电脑版，网页将强制横屏并按 100% 比例显示"
+                            ? "已开启电脑版，网页将按电脑宽度排版并强制横屏"
                             : "已关闭电脑版，恢复手机版竖屏浏览",
                     Toast.LENGTH_LONG).show();
         });

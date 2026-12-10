@@ -17,16 +17,23 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
+import java.util.Collections;
 import java.util.List;
 
 /**
  * 历史记录页。
  * 从「设置 → 历史记录」点进来，可以看到全部浏览记录并一键清空。
+ *
+ * v1.0.36 起数据的读取放到后台线程：SharedPreferences 第一次读取要解析整个
+ * XML 文件，记录多或者手机存储慢的时候，在主线程做会让页面「点进去先愣一下」。
+ * 现在先把页面画出来（空的列表 + 背景），数据读完再填行，进入永远是瞬间的。
  */
 public class HistoryActivity extends AppCompatActivity {
 
     private Prefs prefs;
     private LinearLayout listView;
+    // onCreate 之后紧跟的第一次 onResume 不用重复读（刚读过）
+    private boolean firstResume = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -60,15 +67,46 @@ public class HistoryActivity extends AppCompatActivity {
         findViewById(R.id.btn_history_back).setOnClickListener(v -> finish());
         findViewById(R.id.btn_clear_all).setOnClickListener(v -> confirmClearAll());
 
-        buildList();
+        loadList();
     }
 
-    /** 按当前数据重新生成列表 */
-    private void buildList() {
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 从浏览器页返回时，可能刚浏览了新页面，重新读一次
+        if (firstResume) {
+            firstResume = false;
+            return;
+        }
+        loadList();
+    }
+
+    /**
+     * 后台读数据，读完回主线程渲染。
+     * 这样「打开历史记录」这一步不会被磁盘读取拖慢。
+     */
+    private void loadList() {
+        new Thread(() -> {
+            List<Prefs.HistoryItem> history;
+            try {
+                // 用独立的 Prefs 实例读，避免和界面上的实例抢同一份缓存
+                history = new Prefs(getApplicationContext()).getHistory();
+            } catch (Exception e) {
+                history = Collections.emptyList();
+            }
+            final List<Prefs.HistoryItem> data = history;
+            runOnUiThread(() -> renderList(data));
+        }, "qc-history-load").start();
+    }
+
+    /** 按数据重新生成列表（在主线程调用） */
+    private void renderList(List<Prefs.HistoryItem> history) {
+        if (isFinishing() || isDestroyed() || listView == null) {
+            return;
+        }
         listView.removeAllViews();
 
-        List<Prefs.HistoryItem> history = prefs.getHistory();
-        if (history.isEmpty()) {
+        if (history == null || history.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText("还没有浏览记录");
             empty.setTextSize(12);
@@ -110,7 +148,7 @@ public class HistoryActivity extends AppCompatActivity {
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
                     prefs.clearHistory();
-                    buildList();
+                    loadList();
                     Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show();
                 })
                 .show();

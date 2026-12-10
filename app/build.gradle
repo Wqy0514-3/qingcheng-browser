@@ -11,8 +11,8 @@ android {
         applicationId "com.qingcheng.browser"  // 应用唯一标识，装到手机上就是这个 ID
         minSdk 24                             // 最低支持 Android 7.0，覆盖面最广
         targetSdk 34                          // 目标版本
-        versionCode 63                        // 版本号（整数，升级时必须变大）
-        versionName "1.0.35"                  // 显示给用户看的版本名
+        versionCode 64                        // 版本号（整数，升级时必须变大）
+        versionName "1.0.36"                  // 显示给用户看的版本名
     }
 
     buildTypes {

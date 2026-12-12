@@ -6,7 +6,7 @@
 
 单 Activity 风格、无广告 SDK、无统计上报，依赖只有 AndroidX 和 ZXing，**可以完全离线构建**。
 
-当前版本：**v1.0.36（versionCode 64）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
+当前版本：**v1.0.37（versionCode 65）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
 [下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [许可证 GPL-3.0](LICENSE)
 
@@ -42,6 +42,9 @@
 ### 电脑模式（本项目的核心）
 - **定宽布局 + 铺满屏幕**：网页按 `1600px` 桌面宽度排版，用 `WebView.setInitialScale()`
   在加载前定好比例，首帧就是铺满的，不会「先放大再缩回去」（`DesktopFit.java`）
+- **桌面指纹伪装**：电脑模式把 User-Agent 换成 Windows 桌面版 Chrome，并在页面里伪装
+  `navigator.platform`（Win32）与 `navigator.userAgentData`（Windows / mobile=false），
+  覆盖「只看请求头」和「看页面 JS 属性」两类手机/电脑版判断
 - **触控板式鼠标**（`DeskMouse.java`，仅电脑模式启用）：
   - 单指滑动移动光标（相对位移，像笔记本触控板）
   - 单击 = 原生点击（能聚焦输入框、弹输入法、下拉 `<select>`）
@@ -87,16 +90,16 @@
 
 支持 **Android 7.0（API 24）及以上**，安装包约 3.0 MB。
 
-1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.0.36.apk`
+1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.0.37.apk`
 2. 点击下载好的文件 → 系统提示「禁止安装未知来源应用」时，点「设置」把**允许安装未知应用**打开，再返回继续
 3. 安装完成，桌面出现「青橙浏览器」图标
 
-> 从 Releases 下载的包 SHA-256 为 `fddf4cb3e223a7be6af1e9f9159b22642f2b62a301625b76ba4a491be3fee317`。
+> 从 Releases 下载的包 SHA-256 为 `7ae5283a9f0f2409dbc1555f5b6df4a02f61ac47b0dd5b3e750f0b9a923de697`。
 > 校验方法：`certutil -hashfile 文件名 SHA256`（Windows）或 `sha256sum 文件名`（macOS/Linux）。
 
 ### 微信下载的安装包变成 `.apk.1` 怎么装
 
-用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.0.36.apk.1` —— 微信给后缀偷偷加了个 `.1`，
+用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.0.37.apk.1` —— 微信给后缀偷偷加了个 `.1`，
 目的是防止「点一下就直接安装」。系统按后缀认不出这是安装包，所以点了没反应、或者提示打不开。
 **文件内容完全没坏，青橙浏览器可以直接装它，不需要改名。**
 
@@ -108,7 +111,7 @@
 1. 微信里打开这个文件 → 右上角「···」→ **「用其他应用打开」**
    （有的微信版本是点文件后底部直接出现「其他应用打开」）
 2. 在列表里选 **青橙浏览器**
-3. 青橙会把文件还原成 `qingcheng-browser-v1.0.36.apk` 并复制到自己的缓存，
+3. 青橙会把文件还原成 `qingcheng-browser-v1.0.37.apk` 并复制到自己的缓存，
    然后直接拉起系统安装界面
 4. 第一次会弹「需要授权」——点「去开启」，允许「青橙浏览器」安装未知来源的应用，返回后即开始安装
 

@@ -160,6 +160,32 @@ public final class DesktopFit {
                 // 同一张页面只装一次，避免反复注入叠加定时器
                 + "if(window.__qcDesktopGuard){return;}"
                 + "window.__qcDesktopGuard=1;"
+                // 伪装桌面端的 JS 指纹（v1.0.37）：
+                //   setUserAgentString 只改 HTTP 请求头（服务器能看到），但页面里的 JS
+                //   读 navigator.platform / navigator.userAgentData 时，看到的仍是
+                //   「Linux/Android、mobile=true」这些手机特征。不少站点就是靠这两个
+                //   属性决定给手机版还是电脑版样式——这是「电脑模式还显示手机样式」
+                //   在 UA 之外的另一个来源。这里在页面加载时一起改掉，只改这一次。
+                + "try{"
+                + "Object.defineProperty(Navigator.prototype,'platform',"
+                + "{get:function(){return 'Win32';},configurable:true});"
+                + "}catch(e){}"
+                + "try{"
+                // 只有内核本身支持 userAgentData 才伪装，避免无中生有让站点误走分支
+                + "if(navigator.userAgentData){"
+                + "var B=[{brand:'Chromium',version:'120'},{brand:'Google Chrome',version:'120'},{brand:'Not_A Brand',version:'24'}];"
+                + "var F=[{brand:'Chromium',version:'120.0.0.0'},{brand:'Google Chrome',version:'120.0.0.0'},{brand:'Not_A Brand',version:'24.0.0.0'}];"
+                + "Object.defineProperty(Navigator.prototype,'userAgentData',{"
+                + "get:function(){return {"
+                + "brands:B,mobile:false,platform:'Windows',"
+                + "getHighEntropyValues:function(){return Promise.resolve({"
+                + "architecture:'x86',bitness:'64',brands:B,fullVersionList:F,"
+                + "mobile:false,model:'',platform:'Windows',platformVersion:'10.0.0',"
+                + "uaFullVersion:'120.0.0.0'});},"
+                + "toJSON:function(){return {brands:B,mobile:false,platform:'Windows'};}"
+                + "};},configurable:true});"
+                + "}"
+                + "}catch(e){}"
                 + "var WANT='" + want + "';"
                 + "function fix(){try{"
                 + "if(window.__qcDesktopOff){return true;}"

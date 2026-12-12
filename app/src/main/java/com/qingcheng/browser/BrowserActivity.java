@@ -554,6 +554,17 @@ public class BrowserActivity extends AppCompatActivity {
         // ---------------- 页面跳转与加载状态 ----------------
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                // 电脑模式下，把主文档 HTML 的 viewport 在解析前改成电脑宽度，
+                // 根治「加载后动态改 meta 不生效、仍按手机宽度排版」的问题。
+                // 手机模式直接返回 null，完全不走这条改写逻辑。
+                if (prefs.isDesktopMode()) {
+                    return DesktopHtml.intercept(request, DESKTOP_UA);
+                }
+                return null;
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);

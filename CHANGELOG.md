@@ -4,6 +4,15 @@
 
 更早的 1.0.1~1.0.3 未做记录。
 
+## v1.0.38 (66)
+- 修复：电脑模式下「纯前端判断」的网站仍显示手机版（中国商标网、网易等）——这些站点服务器
+  不按 UA 区分、全靠 CSS `@media (max-width:1080px)` 切手机/电脑版。以前的方案是页面加载后
+  用 JS 改 meta viewport，但很多内核在「解析到 viewport 那一刻」就定下布局宽度，改晚了根本不
+  重新排版（实测 clientWidth 仍停在 393）。现在用 shouldInterceptRequest 在 HTML 送进内核解析
+  **之前**就把 viewport 改成 1600，第一帧就是电脑排版
+- 新增 `DesktopHtml`：只拦截主文档 GET / text-html，原样带上 Cookie 等请求头并同步回 Set-Cookie，
+  任何异常都退回默认行为，不影响登录、下载、视频
+
 ## v1.0.37 (65)
 - 修复：电脑模式下部分网站仍显示手机版 —— 除了改 User-Agent，现在还会在页面里伪装
   `navigator.platform`（Win32）与 `navigator.userAgentData`（Windows / mobile=false），

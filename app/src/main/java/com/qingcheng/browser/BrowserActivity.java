@@ -64,6 +64,9 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -71,12 +74,15 @@ import java.io.OutputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -96,6 +102,9 @@ public class BrowserActivity extends AppCompatActivity {
     public static final String EXTRA_URL = "url";
 
     // 电脑版（PC 端）浏览时伪装的浏览器标识：Windows + 桌面版 Chrome
+    // 电脑版布局的最小宽度：低于这个数就说明页面还是按手机宽度排的
+    private static final int DESKTOP_MIN_WIDTH = (int) (DesktopFit.LAYOUT_WIDTH * 0.7f);
+
     private static final String DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -129,6 +138,10 @@ public class BrowserActivity extends AppCompatActivity {
 
     private Prefs prefs;
     private DeskMouse deskMouse;   // 电脑模式的触控板鼠标（手机模式完全不接管触摸）
+
+    // 电脑版兜底：这一次加载用「改写 HTML」的办法把视口改好。
+    // 只有 JS 改不动布局的页面才会用到（用完就复位，避免每次都走慢路径）。
+    private boolean forceDesktopHtml = false;
     private FormFill formFill;     // 按网站记住账号/密码/手机号
     private DownloadManager downloadManager;
     // 记录「下载任务 ID → 下载参数」，下载完成时靠它判断是不是安装包、要不要重试
@@ -534,6 +547,7 @@ public class BrowserActivity extends AppCompatActivity {
         s.setAllowFileAccessFromFileURLs(true);
         s.setAllowUniversalAccessFromFileURLs(true);
         applyDisplayMode();                    // 电脑版/手机版的显示方式
+        installDesktopFingerprint();           // 电脑模式的「桌面身份」伪装（文档开始脚本）
 
         // 测试阶段打开 WebView 调试（Chrome 可以远程调试），正式发布可关掉
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
@@ -555,10 +569,14 @@ public class BrowserActivity extends AppCompatActivity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                // 电脑模式下，把主文档 HTML 的 viewport 在解析前改成电脑宽度，
-                // 根治「加载后动态改 meta 不生效、仍按手机宽度排版」的问题。
-                // 手机模式直接返回 null，完全不走这条改写逻辑。
-                if (prefs.isDesktopMode()) {
+                // 电脑模式下，如果这个页面的 JS 改不动布局（少数站点的脚本会在加载后
+                // 又把视口改回去），就用「改写 HTML」的办法重载一次，保证是电脑版排版。
+                //
+                // 平时**不**走这条路：改写 HTML 要先把整个文档收完才能交给内核，
+                // 内核没法边下边显示，网页会明显变慢（实测慢速页面首屏 3.3 秒 → 0.2 秒）。
+                // 所以默认让内核自己去下载（快），靠注入脚本改视口，
+                // 页面加载完再量一下宽度，只有确实没生效时才走兜底。
+                if (prefs.isDesktopMode() && forceDesktopHtml) {
                     return DesktopHtml.intercept(request, DESKTOP_UA);
                 }
                 return null;
@@ -603,6 +621,10 @@ public class BrowserActivity extends AppCompatActivity {
                 lastUrl = url;
                 errorPanel.setVisibility(View.GONE);    // 开始加载就把错误页收起来
                 beginLoadWatch();                        // 开始计时，防止永远卡在某个进度
+                // 新页面里还没有「记录鼠标位置」的脚本，重新装一次
+                if (deskMouse != null) {
+                    deskMouse.onPageStarted();
+                }
                 // 顶部网址框跟着显示新的网址
                 refreshUrlBar(url);
                 // 电脑版：尽早把视口改成电脑宽度，页面才能按电脑窗口宽度排版。
@@ -645,6 +667,8 @@ public class BrowserActivity extends AppCompatActivity {
                     DesktopFit.fitWithRetry(view);
                     // 装上"弹窗比屏幕高、内容滑不动"的救援脚本
                     DesktopFit.installScrollRescue(view);
+                    // 量一下宽度：万一是少数"JS 改不动"的页面，就用改写 HTML 重载一次
+                    checkDesktopLayout(view, url);
                 }
                 // 首屏兜底：加载完一定把页面显示出来
                 revealWhenDesktopReady();
@@ -994,6 +1018,10 @@ public class BrowserActivity extends AppCompatActivity {
             s.setBuiltInZoomControls(true);
             s.setDisplayZoomControls(false);  // 不显示屏幕上那个放大/缩小浮动按钮
             s.setUserAgentString(DESKTOP_UA); // 伪装成电脑上的 Chrome
+            // 客户端提示头（Client Hints）也伪装成 Windows 桌面 Chrome。
+            // 内核除了 UA 还会发 Sec-CH-UA-Mobile: ?1（手机），
+            // 很多网站据此直接下发手机版页面——这是「电脑模式还是手机版」的一大来源。
+            applyDesktopUserAgentMetadata(s);
             // 强制横屏
             forceOrientation(true);
         } else {
@@ -1004,6 +1032,7 @@ public class BrowserActivity extends AppCompatActivity {
             s.setBuiltInZoomControls(true);
             s.setDisplayZoomControls(false);
             s.setUserAgentString(null);      // null = 恢复系统默认（手机版）标识
+            clearUserAgentMetadata(s);       // 客户端提示头也恢复默认（手机）
             forceOrientation(false);
             // 初始缩放固定 100%（手机版页面的常规体验）
             webView.setInitialScale(100);
@@ -1018,7 +1047,116 @@ public class BrowserActivity extends AppCompatActivity {
     }
 
     /**
-     * 电脑版时把页面视口改成 1280 宽，并按 WebView 真实宽度把整页缩放适配。
+     * 装上「桌面身份伪装」的文档开始脚本（v1.0.39）。
+     *
+     * 为什么要在"文档开始"就注入：
+     *   页面自己的脚本常常在 head 最上面就判断"这是手机还是电脑"
+     *   （navigator.platform / maxTouchPoints / screen.width /
+     *    matchMedia('(pointer:coarse)')），判断完还会把结果缓存起来。
+     *   等页面加载完我们再改，这些站点早就认定是手机了——
+     *   这就是"电脑模式还会显示手机样式"的一大来源。
+     *
+     *   文档开始脚本（addDocumentStartJavaScript）在页面任何脚本之前执行，
+     *   而且**不受页面 CSP 限制**（页面自己写的 script-src 拦不住它）。
+     *   内核不支持这个特性时自动跳过，后面还有 HTML 内联注入和
+     *   evaluateJavascript 两层兜底。
+     */
+    private void installDesktopFingerprint() {
+        try {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                return;
+            }
+            Set<String> rules = new HashSet<>();
+            rules.add("*");        // 主页面和 iframe 都伪装
+            WebViewCompat.addDocumentStartJavaScript(webView, DesktopFingerprint.js(), rules);
+        } catch (Throwable ignored) {
+            // 个别内核不支持这个特性，忽略即可（还有兜底方案）
+        }
+    }
+
+    /**
+     * 把客户端提示头（Sec-CH-UA-*）也伪装成 Windows 桌面 Chrome。
+     *
+     * 现在的内核除了 UA 还会额外发一组"客户端提示"请求头，
+     * 其中 Sec-CH-UA-Mobile 会直接告诉服务器"这是手机"。
+     * 很多网站（尤其是大站）就是看这一个头决定给手机版还是电脑版页面，
+     * UA 伪装得再像，这一头漏了也照样给手机版。
+     */
+    private void applyDesktopUserAgentMetadata(WebSettings s) {
+        try {
+            androidx.webkit.UserAgentMetadata.Builder b =
+                    new androidx.webkit.UserAgentMetadata.Builder();
+            List<androidx.webkit.UserAgentMetadata.BrandVersion> brands = Arrays.asList(
+                    brand("Chromium", "120", "120.0.0.0"),
+                    brand("Google Chrome", "120", "120.0.0.0"),
+                    brand("Not_A Brand", "24", "24.0.0.0"));
+            b.setBrandVersionList(brands);
+            b.setPlatform("Windows");
+            b.setPlatformVersion("15.0.0");
+            b.setArchitecture("x86");
+            b.setBitness(64);
+            b.setModel("");
+            b.setMobile(false);
+            b.setWow64(false);
+            b.setFullVersion("120.0.0.0");
+            WebSettingsCompat.setUserAgentMetadata(s, b.build());
+        } catch (Throwable ignored) {
+            // 内核不支持就跳过（UA 伪装本身已经生效）
+        }
+    }
+
+    private androidx.webkit.UserAgentMetadata.BrandVersion brand(
+            String brand, String major, String full) {
+        return new androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
+                .setBrand(brand)
+                .setMajorVersion(major)
+                .setFullVersion(full)
+                .build();
+    }
+
+    /** 切回手机版时把客户端提示头恢复默认 */
+    private void clearUserAgentMetadata(WebSettings s) {
+        try {
+            WebSettingsCompat.setUserAgentMetadata(s, null);
+        } catch (Throwable ignored) {
+            // 恢复不了就算了（只影响这一组请求头）
+        }
+    }
+
+    /**
+     * 电脑版兜底自检：注入脚本改完视口之后，页面的布局宽度应该已经是电脑宽度
+     * （1600 的七成以上）。要是还停在手机宽度，说明这个页面的脚本把视口改回去了
+     * （少数站点会这么干），这时用「改写 HTML」的办法重载一次，保证是电脑版排版。
+     *
+     * 为什么要兜底：少数站点的 JS 会自己控制布局（按 window.innerWidth 算的），
+     * 光改视口它们也不认；只有把 HTML 里的声明在解析前就换掉才治得住。
+     *
+     * 不会死循环：兜底重载的那一次就不再触发兜底了。
+     */
+    private void checkDesktopLayout(final WebView view, final String finishedUrl) {
+        final boolean usedFallback = forceDesktopHtml;
+        forceDesktopHtml = false;      // 下一个页面先走快路径
+        // 多量几次：有的页面会在几秒后才用脚本把视口改回去
+        for (long delay : new long[]{500, 2000, 5000}) {
+            view.postDelayed(() -> DesktopFit.measureLayoutWidth(view, width -> {
+                if (usedFallback) {
+                    return;                 // 已经用过改写的办法了，不再重复
+                }
+                // 这期间用户可能已经跳到别的页面了，那就别乱重载
+                String now = view.getUrl();
+                if (finishedUrl != null && now != null && !finishedUrl.equals(now)) {
+                    return;
+                }
+                if (width > 0 && width < DESKTOP_MIN_WIDTH) {
+                    forceDesktopHtml = true;
+                    view.reload();
+                }
+            }), delay);
+        }
+    }
+
+    /**
+     * 电脑版时把页面视口改成 1600 宽，并按 WebView 真实宽度把整页缩放适配。
      *
      * 网址浏览的页面来自网络，没法像本地 HTML 那样直接改源码，
      * 只能在页面渲染过程中用脚本改/插入 meta viewport。

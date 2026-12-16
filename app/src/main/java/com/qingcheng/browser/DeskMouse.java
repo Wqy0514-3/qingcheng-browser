@@ -127,6 +127,8 @@ public final class DeskMouse {
     // 往上找真正能滚的容器（弹窗、列表、页面）直接改 scrollTop。
     private float scrollDx, scrollDy;      // 攒下的位移（容器物理像素）
     private boolean scrollFlushPosted;     // 是否已排了「送进网页」的定时
+    private boolean trackerInstalled;      // 记录鼠标位置的脚本是否已装好（装过就不重复注入）
+    private boolean scrollingFlagged;      // 是否已经告诉页面「正在滑动」
 
     private final Runnable longPressTask = new Runnable() {
         @Override
@@ -217,12 +219,22 @@ public final class DeskMouse {
 
     /** 页面加载完成时调一次：装一个只记录「鼠标最后经过的元素」的小脚本，右键菜单要用 */
     public void onPageFinished() {
+        trackerInstalled = false;
         if (enabled) {
             injectTracker();
         }
     }
 
+    /** 页面开始加载时调一次：新页面里还没有那个脚本，要重新装 */
+    public void onPageStarted() {
+        trackerInstalled = false;
+    }
+
     private void injectTracker() {
+        if (trackerInstalled) {
+            return;                      // 已经装过了，别再重复注入（每次注入都要重新解析一遍脚本）
+        }
+        trackerInstalled = true;
         try {
             web.evaluateJavascript(
                     "(function(){if(window.__qcDeskHook)return;window.__qcDeskHook=1;"
@@ -265,6 +277,12 @@ public final class DeskMouse {
                             // 第一个真正能滚的容器，直接改它的 scrollTop。
                             // 关键：overflow 为 hidden 的容器（el-scrollbar 那类）也认，
                             // 内核触摸滚动会跳过它、只滚外层页面，所以这里自己滚。
+                            //
+                            // 性能（v1.0.39）：以前每帧都重新 elementFromPoint + 逐层
+                            // getComputedStyle 找容器，一帧要读几千个元素的样子和位置，
+                            // 页面越重越卡（用户说的"双指滑动有的网页很慢"）。
+                            // 现在：第一次找到的容器缓存起来（window.__qcScrollTarget），
+                            // 之后每帧只改它的 scrollTop；只有滚到头了才重新找。
                             + "window.__qcScrollAt=function(dx,dy,cx,cy,vw,vh){"
                             + "try{"
                             + "var vv=window.visualViewport||null;"
@@ -276,27 +294,57 @@ public final class DeskMouse {
                             + "var x=cx*kx+ox,y=cy*ky+oy;"
                             + "var sx=-dx*kx,sy=-dy*ky;"
                             + "var vert=Math.abs(sy)>=Math.abs(sx);"
+                            + "var amt=vert?sy:sx;"
+                            // 1) 先用上一次找到的容器（省掉每帧 elementFromPoint + getComputedStyle）
+                            + "var t=window.__qcScrollTarget;"
+                            + "if(t&&t.isConnected){"
+                            // 只读 scrollTop：它不会触发布局重算；
+                            // scrollHeight/clientHeight 会强制重排，页面重的时候很贵，
+                            // 所以把「还能滚多少」缓存起来，隔十几帧再校一次。
+                            + "var cur=vert?t.scrollTop:t.scrollLeft;"
+                            + "var max=window.__qcScrollMax;"
+                            + "if(max===null||max===undefined){"
+                            + "max=vert?(t.scrollHeight-t.clientHeight):(t.scrollWidth-t.clientWidth);"
+                            + "window.__qcScrollMax=max;}"
+                            + "if(max>2&&((amt>0&&cur<max-1)||(amt<0&&cur>1))){"
+                            + "if(vert)t.scrollTop+=amt;else t.scrollLeft+=amt;"
+                            + "window.__qcScrollFrames=(window.__qcScrollFrames||0)+1;"
+                            + "if(window.__qcScrollFrames%15===0){"
+                            + "window.__qcScrollMax=vert?(t.scrollHeight-t.clientHeight)"
+                            + ":(t.scrollWidth-t.clientWidth);}"
+                            + "return 'CACHED';"
+                            + "}"
+                            + "window.__qcScrollTarget=null;window.__qcScrollMax=null;"
+                            + "}"
+                            // 2) 重新找（只在手势开始或滚到头时执行一次）
                             + "var el=document.elementFromPoint(x,y);"
                             + "var n=0;"
-                            + "while(el&&el!==document.documentElement&&el!==document.body&&n++<60){"
+                            + "while(el&&el!==document.documentElement&&el!==document.body&&n++<40){"
+                            + "var max2=vert?(el.scrollHeight-el.clientHeight):(el.scrollWidth-el.clientWidth);"
+                            // 先用尺寸筛一遍：明显不能滚的容器直接跳过，不去算它的样式
+                            + "if(max2>2){"
                             + "var cs=null;try{cs=getComputedStyle(el);}catch(e){break;}"
-                            + "if(!cs)break;"
+                            + "if(cs){"
                             + "var ov=vert?cs.overflowY:cs.overflowX;"
-                            + "var max=vert?(el.scrollHeight-el.clientHeight):(el.scrollWidth-el.clientWidth);"
-                            + "var cur=vert?el.scrollTop:el.scrollLeft;"
-                            + "var amt=vert?sy:sx;"
-                            + "var can=(ov==='auto'||ov==='scroll'||ov==='overlay')&&max>2;"
-                            + "var canH=(ov==='hidden')&&max>8;"
-                            + "if(can||canH){"
-                            + "if((amt>0&&cur<max-1)||(amt<0&&cur>1)){"
+                            + "var cur2=vert?el.scrollTop:el.scrollLeft;"
+                            + "var can=(ov==='auto'||ov==='scroll'||ov==='overlay'||ov==='hidden');"
+                            + "if(can&&((amt>0&&cur2<max2-1)||(amt<0&&cur2>1))){"
                             + "if(vert)el.scrollTop+=amt;else el.scrollLeft+=amt;"
+                            + "window.__qcScrollTarget=el;"
                             + "return (el.className&&el.className.split)?(el.tagName+'.'+String(el.className).split(' ')[0]):el.tagName;"
+                            + "}"
                             + "}"
                             + "}"
                             + "el=el.parentElement;"
                             + "}"
                             + "var se=document.scrollingElement||document.documentElement;"
-                            + "if(se){if(vert)se.scrollTop+=sy;else se.scrollLeft+=sx;}"
+                            + "if(se){"
+                            + "if(vert)se.scrollTop+=amt;else se.scrollLeft+=amt;"
+                            // 页面本身也是滚动容器，一样缓存起来，别每帧重找
+                            + "window.__qcScrollTarget=se;"
+                            + "window.__qcScrollMax=vert?(se.scrollHeight-se.clientHeight)"
+                            + ":(se.scrollWidth-se.clientWidth);"
+                            + "}"
                             + "return 'PAGE';"
                             + "}catch(e){return null;}};})();", null);
         } catch (Throwable ignored) {
@@ -544,11 +592,14 @@ public final class DeskMouse {
                     twoLastCy = e.getY(left);
                     lastX = e.getX(left);
                     lastY = e.getY(left);
+                    // 双指滚动到此为止：告诉页面可以恢复正常扫描了
+                    setScrollingFlag(false);
                 }
                 return true;
             }
             case MotionEvent.ACTION_UP: {
                 ui.removeCallbacks(longPressTask);
+                setScrollingFlag(false);
                 if (webStreaming) {
                     // 双指几乎没动、时间又短 → 双指点击。先给内核发 CANCEL 撤销这次手势
                     //（否则它可能判成一次点击/惯性），再弹右键菜单。
@@ -590,6 +641,7 @@ public final class DeskMouse {
             }
             case MotionEvent.ACTION_CANCEL: {
                 ui.removeCallbacks(longPressTask);
+                setScrollingFlag(false);
                 if (webStreaming) {
                     cancelWebStream(e);
                     webStreaming = false;
@@ -673,6 +725,7 @@ public final class DeskMouse {
             scrollDy += cym - twoLastCy;
             twoLastCx = cxm;
             twoLastCy = cym;
+            setScrollingFlag(true);
             scheduleScrollFlush();
             return;
         }
@@ -699,6 +752,21 @@ public final class DeskMouse {
         }
     }
 
+    /**
+     * 告诉页面「用户正在滑动」。
+     *
+     * 页面里那些自动扫描 DOM 的脚本（弹窗救援就是其中一个）看到这个标记
+     * 就会先歇一歇——扫描要读几千个元素的样子和位置，正好和滚动的重排抢主线程，
+     * 页面越重越卡（用户反馈的"双指滑动有的网页很慢"）。
+     */
+    private void setScrollingFlag(boolean on) {
+        if (on == scrollingFlagged) {
+            return;
+        }
+        scrollingFlagged = on;
+        js(on ? "window.__qcScrolling=1;" : "window.__qcScrolling=0;");
+    }
+
     private void resetGesture() {
         ui.removeCallbacks(longPressTask);
         moved = false;
@@ -710,6 +778,7 @@ public final class DeskMouse {
         twoMode = TWO_MODE_NONE;
         scrollDx = 0;
         scrollDy = 0;
+        setScrollingFlag(false);
     }
 
     /**

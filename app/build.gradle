@@ -11,8 +11,8 @@ android {
         applicationId "com.qingcheng.browser"  // 应用唯一标识，装到手机上就是这个 ID
         minSdk 24                             // 最低支持 Android 7.0，覆盖面最广
         targetSdk 34                          // 目标版本
-        versionCode 66                        // 版本号（整数，升级时必须变大）
-        versionName "1.0.38"                  // 显示给用户看的版本名
+        versionCode 67                        // 版本号（整数，升级时必须变大）
+        versionName "1.0.39"                  // 显示给用户看的版本名
     }
 
     buildTypes {
@@ -34,7 +34,13 @@ dependencies {
     // 1.6.x 和 1.8.x 两个版本，打包时报「重复类」错误。
     implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
     implementation 'androidx.appcompat:appcompat:1.7.0'  // 提供 AppCompatActivity、主题等基础能力
-    implementation 'androidx.core:core:1.13.1'           // 提供状态栏、Insets 等兼容工具
+    implementation 'androidx.core:core:1.13.1'           // 提供状态栏/Insets 等兼容工具
+    // 电脑模式要在页面自己的脚本之前改掉浏览器的身份特征（navigator.platform、
+    // maxTouchPoints、screen.width、matchMedia(pointer) 等），否则页面脚本
+    // 一上来就判定成手机、还把结果缓存住了。
+    // androidx.webkit 的文档开始脚本（addDocumentStartJavaScript）正好干这个，
+    // 而且不受页面 CSP 限制；内核不支持时自动退回 HTML 内联注入。
+    implementation 'androidx.webkit:webkit:1.18.0'
     // 扫码用的库（ZXing）。它是纯 Java 实现的，不依赖谷歌服务，
     // 所以在国内手机上也能正常用，不会被"没有谷歌服务"影响。
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'

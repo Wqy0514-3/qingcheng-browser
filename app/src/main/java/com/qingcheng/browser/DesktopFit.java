@@ -160,32 +160,12 @@ public final class DesktopFit {
                 // 同一张页面只装一次，避免反复注入叠加定时器
                 + "if(window.__qcDesktopGuard){return;}"
                 + "window.__qcDesktopGuard=1;"
-                // 伪装桌面端的 JS 指纹（v1.0.37）：
-                //   setUserAgentString 只改 HTTP 请求头（服务器能看到），但页面里的 JS
-                //   读 navigator.platform / navigator.userAgentData 时，看到的仍是
-                //   「Linux/Android、mobile=true」这些手机特征。不少站点就是靠这两个
-                //   属性决定给手机版还是电脑版样式——这是「电脑模式还显示手机样式」
-                //   在 UA 之外的另一个来源。这里在页面加载时一起改掉，只改这一次。
-                + "try{"
-                + "Object.defineProperty(Navigator.prototype,'platform',"
-                + "{get:function(){return 'Win32';},configurable:true});"
-                + "}catch(e){}"
-                + "try{"
-                // 只有内核本身支持 userAgentData 才伪装，避免无中生有让站点误走分支
-                + "if(navigator.userAgentData){"
-                + "var B=[{brand:'Chromium',version:'120'},{brand:'Google Chrome',version:'120'},{brand:'Not_A Brand',version:'24'}];"
-                + "var F=[{brand:'Chromium',version:'120.0.0.0'},{brand:'Google Chrome',version:'120.0.0.0'},{brand:'Not_A Brand',version:'24.0.0.0'}];"
-                + "Object.defineProperty(Navigator.prototype,'userAgentData',{"
-                + "get:function(){return {"
-                + "brands:B,mobile:false,platform:'Windows',"
-                + "getHighEntropyValues:function(){return Promise.resolve({"
-                + "architecture:'x86',bitness:'64',brands:B,fullVersionList:F,"
-                + "mobile:false,model:'',platform:'Windows',platformVersion:'10.0.0',"
-                + "uaFullVersion:'120.0.0.0'});},"
-                + "toJSON:function(){return {brands:B,mobile:false,platform:'Windows'};}"
-                + "};},configurable:true});"
-                + "}"
-                + "}catch(e){}"
+                // 桌面身份伪装（v1.0.39）：navigator.platform / maxTouchPoints /
+                // screen.width / matchMedia(pointer) 这些「页面脚本读硬件能力」
+                // 的判断依据，一并改成电脑的值。脚本自带幂等保护。
+                // 后面那个分号不能少：脚本以 ")()" 结束，紧跟着 "var" 会被解析成
+                // "表达式 var"，直接抛 "Unexpected token 'var'"，整段脚本都不执行。
+                + DesktopFingerprint.js() + ";"
                 + "var WANT='" + want + "';"
                 + "function fix(){try{"
                 + "if(window.__qcDesktopOff){return true;}"
@@ -206,24 +186,41 @@ public final class DesktopFit {
                 + "}"
                 + "return true;"
                 + "}catch(e){return false;}}"
+                // 盯住这一条 meta 本身：页面改它的 content 时立刻纠正
+                + "function watchMeta(){try{"
+                + "var m=document.querySelector('meta[name=viewport]');"
+                + "if(m&&!m.__qcWatched){"
+                + "m.__qcWatched=1;"
+                + "new MutationObserver(later).observe(m,"
+                + "{attributes:true,attributeFilter:['content']});"
+                + "}"
+                + "}catch(e){}}"
                 + "fix();"
+                + "watchMeta();"
+                // 页面还没建好 head 时 fix() 会失败——这时把"已装好"的标记撤掉，
+                // 不然后面几次注入都会被这个标记挡掉，视口就永远改不成了。
+                + "if(!fix()){window.__qcDesktopGuard=0;}"
                 // 1) 监听 DOM 变化（页面自己插入/修改 meta 时立刻纠正）。
                 //    注意要合并：动态页面（信息流、广告位）每秒可能改几十次 DOM，
                 //    每次都同步跑一遍 fix() 会明显抢走主线程，页面滚动都发涩。
                 //    这里改成 180ms 最多纠正一次。
                 + "var pending=false;"
                 + "function later(){if(pending){return;}pending=true;"
-                + "setTimeout(function(){pending=false;fix();},180);}"
+                + "setTimeout(function(){pending=false;fix();watchMeta();},180);}"
+                //    只盯 head：viewport 声明本来就该在 head 里。
+                //    以前盯的是整个 document（还带 attributes 过滤），
+                //    信息流页面里到处是 <meta property=... content=...>，
+                //    每改一个就回调一次，白白占着主线程——这就是「有的网页很卡」的来源之一。
                 + "try{"
                 + "new MutationObserver(later)"
-                + ".observe(document.documentElement||document,"
-                + "{childList:true,subtree:true,attributes:true,attributeFilter:['content']});"
+                + ".observe(document.head||document.documentElement,"
+                + "{childList:true,subtree:true});"
                 + "}catch(e){}"
                 // 2) 兜底轮询：前 5 秒每 250ms 一次（页面还在解析），之后停止。
                 //    以前是 3 秒后改成永久每 1.2 秒跑一次，等于页面开着就一直有
                 //    一个定时器在跑；现在页面稳定后彻底不再打扰。
                 + "var n=0;"
-                + "var t=setInterval(function(){fix();if(++n>=20){clearInterval(t);}},250);"
+                + "var t=setInterval(function(){fix();watchMeta();if(++n>=20){clearInterval(t);}},250);"
                 + "}catch(e){}})()";
     }
 
@@ -355,6 +352,30 @@ public final class DesktopFit {
                 + "var nz=cur*z;"
                 + "if(nz>0.2&&nz<2){de.style.zoom=nz.toFixed(4);}"
                 + "}catch(e){}})()";
+    }
+
+    /**
+     * 量一下当前布局宽度（CSS 像素）。
+     *
+     * 用来判断「这个页面到底是不是按电脑宽度排的版」：
+     * 电脑版布局宽度是 1600，手机宽度只有几百，一量就知道。
+     * 电脑版兜底（JS 改不动视口时改写 HTML 重载）就是靠它判断的。
+     */
+    public static void measureLayoutWidth(WebView view, java.util.function.Consumer<Integer> onWidth) {
+        if (view == null || onWidth == null) {
+            return;
+        }
+        view.evaluateJavascript(
+                "(function(){return (document.documentElement&&document.documentElement.clientWidth)||0;})()",
+                value -> {
+                    int w = 0;
+                    try {
+                        w = (int) Double.parseDouble(value == null ? "0"
+                                : value.replace("\"", "").trim());
+                    } catch (Exception ignored) {
+                    }
+                    onWidth.accept(w);
+                });
     }
 
     /**
@@ -516,35 +537,68 @@ public final class DesktopFit {
         return "(function(){try{"
                 + "if(window.__qcScrollRescue){return;}"
                 + "window.__qcScrollRescue=1;"
-                + "function rescue(){"
+                // 用户正在双指滑动时先别扫：扫描要读几千个元素的样子和位置，
+                // 正好和滚动的重排抢主线程——页面越重越卡（v1.0.39 修）。
+                + "function busy(){return !!window.__qcScrolling;}"
+                // 常见的弹窗/抽屉/遮罩容器：用浏览器原生选择器一次查完，
+                // 比遍历整篇文档便宜一个数量级。
+                + "var SEL='[style*=\"position\"],[role=\"dialog\"],.el-dialog,.el-drawer,"
+                + ".ant-modal,.ant-drawer,.modal,.dialog,.drawer,.popup,.mask,.layui-layer,"
+                + ".van-dialog,.van-popup,.nut-dialog,.arco-modal';"
+                // 命中判定：这块浮层是不是"比屏幕高、又被屏幕裁掉"
+                + "function hit(el,vh){try{"
+                + "var st=getComputedStyle(el);"
+                + "if(!st){return null;}"
+                + "if(st.position!=='fixed'&&st.position!=='absolute'){return null;}"
+                + "if(st.display==='none'||st.visibility==='hidden'){return null;}"
+                + "if(st.overflowY==='auto'||st.overflowY==='scroll'){return null;}"
+                + "var r=el.getBoundingClientRect();"
+                + "if(r.height<vh*0.4||r.width<60){return null;}"
+                + "if(r.top>=vh||r.bottom<=0){return null;}"
+                + "if(r.top>=-1&&r.bottom<=vh+1){return null;}"
+                + "return r;"
+                + "}catch(e){return null;}}"
+                + "function rescue(full){"
+                + "if(busy()){return 0;}"
                 + "var vh=window.innerHeight||document.documentElement.clientHeight||0;"
                 + "if(!(vh>0)){return 0;}"
-                + "var n=0;"
+                + "var cand=[];var n=0;"
+                // 先只读、最后统一写：边读边写会让浏览器反复重排（布局抖动），
+                // 元素多的时候一次扫描能卡掉几百毫秒。
+                + "try{"
+                + "if(full){"
+                // 整篇扫一遍：只在页面刚加载时做（那时弹窗可能还没出现，所以要过一会儿再扫）
                 + "var all=document.body?document.body.getElementsByTagName('*'):[];"
-                + "var lim=Math.min(all.length,4000);"
+                + "var lim=Math.min(all.length,2000);"
                 + "for(var i=0;i<lim;i++){"
                 + "var el=all[i];"
+                + "if(el===document.body||el===document.documentElement){continue;}"
+                + "var inline=el.style?el.style.position:'';"
+                + "if(inline!=='fixed'&&inline!=='absolute'){continue;}"
+                + "var r=hit(el,vh);"
+                + "if(r){cand.push(el);}"
+                + "}"
+                + "}"
+                // 选择器扫：DOM 有变化时用这个（很快，不碰整篇文档）
+                + "var list=document.body?document.body.querySelectorAll(SEL):[];"
+                + "for(var j=0;j<list.length&&j<200;j++){"
+                + "var o=list[j];"
+                + "var r2=hit(o,vh);"
+                + "if(r2&&cand.indexOf(o)<0){cand.push(o);}"
+                + "}"
+                + "}catch(e){}"
+                // 统一写：给这些浮层限高 + 允许内部滚动，用户就能把内容划到底。
+                + "for(var k=0;k<cand.length;k++){"
+                + "var e2=cand[k];"
                 + "try{"
-                + "var st=getComputedStyle(el);"
-                + "if(st.position!=='fixed'&&st.position!=='absolute'){continue;}"
-                + "if(st.display==='none'||st.visibility==='hidden'){continue;}"
-                + "if(st.overflowY==='auto'||st.overflowY==='scroll'){continue;}"
-                + "var r=el.getBoundingClientRect();"
-                // 只处理"大块"（超过屏幕四成高、有实际宽度）
-                + "if(r.height<vh*0.4||r.width<60){continue;}"
-                // 完全不在视野里的不用管（比如滚动到下面才出现的绝对定位块）
-                + "if(r.top>=vh||r.bottom<=0){continue;}"
-                // 完全在屏幕里放得下的不用管
-                + "if(r.top>=-1&&r.bottom<=vh+1){continue;}"
-                // 到这里：这块浮层比屏幕高，被屏幕上下边裁掉了。
-                // 给它限高 + 允许内部滚动，用户就能把内容划到底。
-                + "var top=r.top<0?0:Math.round(r.top);"
+                + "var r3=e2.getBoundingClientRect();"
+                + "var top=r3.top<0?0:Math.round(r3.top);"
                 + "var avail=Math.round(vh-top-4);"
                 + "if(avail<vh*0.3){avail=Math.round(vh-8);top=4;}"
-                + "el.style.maxHeight=avail+'px';"
-                + "el.style.overflowY='auto';"
-                + "el.style.webkitOverflowScrolling='touch';"
-                + "if(r.top<0){el.style.top='0px';}"
+                + "e2.style.maxHeight=avail+'px';"
+                + "e2.style.overflowY='auto';"
+                + "e2.style.webkitOverflowScrolling='touch';"
+                + "if(r3.top<0){e2.style.top='0px';}"
                 + "n++;"
                 + "}catch(e){}"
                 + "}"
@@ -566,12 +620,14 @@ public final class DesktopFit {
                 + "if(n>0){try{window.dispatchEvent(new Event('resize'))}catch(e){}}"
                 + "return n;"
                 + "}"
+                // 页面后来才弹出的弹窗也能救：监听 DOM 变化，新增节点后 1.2 秒内再扫一遍。
+                // （以前是 600ms 一次、而且每次都整篇扫，动态页面直接卡住）
                 + "var t=null;"
-                + "function later(){if(t){return;}t=setTimeout(function(){t=null;rescue();},600);}"
-                + "rescue();"
-                + "setTimeout(rescue,300);"
-                + "setTimeout(rescue,1200);"
-                + "setTimeout(rescue,2500);"
+                + "function later(){if(t){return;}t=setTimeout(function(){t=null;rescue(false);},1200);}"
+                + "rescue(true);"
+                + "setTimeout(function(){rescue(true);},300);"
+                + "setTimeout(function(){rescue(true);},1200);"
+                + "setTimeout(function(){rescue(true);},2500);"
                 + "try{"
                 + "new MutationObserver(later).observe(document.body,{childList:true,subtree:true});"
                 + "}catch(e){}"

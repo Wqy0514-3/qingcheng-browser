@@ -102,9 +102,6 @@ public class BrowserActivity extends AppCompatActivity {
     public static final String EXTRA_URL = "url";
 
     // 电脑版（PC 端）浏览时伪装的浏览器标识：Windows + 桌面版 Chrome
-    // 电脑版布局的最小宽度：低于这个数就说明页面还是按手机宽度排的
-    private static final int DESKTOP_MIN_WIDTH = (int) (DesktopFit.LAYOUT_WIDTH * 0.7f);
-
     private static final String DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -139,9 +136,8 @@ public class BrowserActivity extends AppCompatActivity {
     private Prefs prefs;
     private DeskMouse deskMouse;   // 电脑模式的触控板鼠标（手机模式完全不接管触摸）
 
-    // 电脑版兜底：这一次加载用「改写 HTML」的办法把视口改好。
-    // 只有 JS 改不动布局的页面才会用到（用完就复位，避免每次都走慢路径）。
-    private boolean forceDesktopHtml = false;
+    // 电脑版主文档统一由 DesktopHtml 在解析前置入桌面视口和桌面身份。
+    // 不能只靠加载后的 JS：头部脚本会先按手机宽度做判断并缓存结果。
     private FormFill formFill;     // 按网站记住账号/密码/手机号
     private DownloadManager downloadManager;
     // 记录「下载任务 ID → 下载参数」，下载完成时靠它判断是不是安装包、要不要重试
@@ -569,14 +565,12 @@ public class BrowserActivity extends AppCompatActivity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                // 电脑模式下，如果这个页面的 JS 改不动布局（少数站点的脚本会在加载后
-                // 又把视口改回去），就用「改写 HTML」的办法重载一次，保证是电脑版排版。
-                //
-                // 平时**不**走这条路：改写 HTML 要先把整个文档收完才能交给内核，
-                // 内核没法边下边显示，网页会明显变慢（实测慢速页面首屏 3.3 秒 → 0.2 秒）。
-                // 所以默认让内核自己去下载（快），靠注入脚本改视口，
-                // 页面加载完再量一下宽度，只有确实没生效时才走兜底。
-                if (prefs.isDesktopMode() && forceDesktopHtml) {
+                // 电脑模式必须在主文档解析前置入桌面视口和桌面身份。
+                // 很多站点在 head 的第一段脚本里读取 innerWidth/clientWidth，
+                // 一旦先读到手机宽度，就会把“手机版”判断缓存起来；事后再改 meta
+                // 也只能改变最终宽度，换不回已经生成的手机样式（v1.0.40 复现确认）。
+                // DesktopHtml 只改文档头，剩余字节继续流式交给内核，不等整份下载完。
+                if (prefs.isDesktopMode()) {
                     return DesktopHtml.intercept(request, DESKTOP_UA);
                 }
                 return null;
@@ -1124,34 +1118,20 @@ public class BrowserActivity extends AppCompatActivity {
     }
 
     /**
-     * 电脑版兜底自检：注入脚本改完视口之后，页面的布局宽度应该已经是电脑宽度
-     * （1600 的七成以上）。要是还停在手机宽度，说明这个页面的脚本把视口改回去了
-     * （少数站点会这么干），这时用「改写 HTML」的办法重载一次，保证是电脑版排版。
+     * 电脑版加载后的布局自检。
      *
-     * 为什么要兜底：少数站点的 JS 会自己控制布局（按 window.innerWidth 算的），
-     * 光改视口它们也不认；只有把 HTML 里的声明在解析前就换掉才治得住。
-     *
-     * 不会死循环：兜底重载的那一次就不再触发兜底了。
+     * 主文档已在解析前改好桌面视口，这里只负责处理少数运行期又改写 viewport 的
+     * 页面：补注入并重新适配即可，不再整页重载，避免重复请求和滚动位置丢失。
      */
     private void checkDesktopLayout(final WebView view, final String finishedUrl) {
-        final boolean usedFallback = forceDesktopHtml;
-        forceDesktopHtml = false;      // 下一个页面先走快路径
-        // 多量几次：有的页面会在几秒后才用脚本把视口改回去
         for (long delay : new long[]{500, 2000, 5000}) {
-            view.postDelayed(() -> DesktopFit.measureLayoutWidth(view, width -> {
-                if (usedFallback) {
-                    return;                 // 已经用过改写的办法了，不再重复
-                }
-                // 这期间用户可能已经跳到别的页面了，那就别乱重载
+            view.postDelayed(() -> {
                 String now = view.getUrl();
                 if (finishedUrl != null && now != null && !finishedUrl.equals(now)) {
-                    return;
+                    return; // 用户已经去了别的页面，不打扰新页面
                 }
-                if (width > 0 && width < DESKTOP_MIN_WIDTH) {
-                    forceDesktopHtml = true;
-                    view.reload();
-                }
-            }), delay);
+                DesktopFit.verify(view);
+            }, delay);
         }
     }
 

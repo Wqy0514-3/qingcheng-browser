@@ -108,9 +108,10 @@ public final class DesktopFingerprint {
                 + "}"
                 // ---- 7) 桌面 Chrome 有 window.chrome ----
                 + "if(!window.chrome){try{window.chrome={runtime:{}};}catch(e){}}"
-                // ---- 8) UA Client Hints：内核支持时伪装成 Windows 桌面 Chrome ----
+                // ---- 8) UA Client Hints：无论内核是否原生提供，都补齐桌面 Chrome 值 ----
+                // 部分 WebView 没有 navigator.userAgentData；若直接跳过，页面会把“缺失”
+                // 当成旧版移动浏览器。这里统一注入 mobile:false / platform:'Windows'。
                 + "try{"
-                + "if(navigator.userAgentData){"
                 + "var B=[{brand:'Chromium',version:'120'},{brand:'Google Chrome',version:'120'},"
                 + "{brand:'Not_A Brand',version:'24'}];"
                 + "var F=[{brand:'Chromium',version:'120.0.0.0'},"
@@ -123,7 +124,6 @@ public final class DesktopFingerprint {
                 + "uaFullVersion:'120.0.0.0'});},"
                 + "toJSON:function(){return{brands:B,mobile:false,platform:'Windows'};}"
                 + "};});"
-                + "}"
                 + "}catch(e){}";
     }
 

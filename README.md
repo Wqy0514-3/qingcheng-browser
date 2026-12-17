@@ -6,7 +6,7 @@
 
 单 Activity 风格、无广告 SDK、无统计上报，依赖只有 AndroidX 和 ZXing，**可以完全离线构建**。
 
-当前版本：**v1.0.39（versionCode 67）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
+当前版本：**v1.0.40（versionCode 68）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
 [下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [许可证 GPL-3.0](LICENSE)
 

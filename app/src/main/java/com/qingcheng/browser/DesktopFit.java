@@ -169,16 +169,25 @@ public final class DesktopFit {
                 + "var WANT='" + want + "';"
                 + "function fix(){try{"
                 + "if(window.__qcDesktopOff){return true;}"
-                + "var m=document.querySelector('meta[name=viewport]');"
-                + "if(!m){"
+                // 有的站点会动态再插一条 device-width 的 viewport（比如搜狐），
+                // 放在最后会盖掉我们那条；更关键的是，这条后加的 meta 一旦生效，
+                // 内核已经把布局锁成手机宽度，只改 content、不“重建”meta，
+                // 内核不会重新选择视口（实测 clientWidth 仍停在 754）。
+                // 所以只要发现不止一条、或第一条内容不对，就全部移除、重建一条。
+                + "var all=document.querySelectorAll('meta[name=viewport]');"
+                + "var first=all.length?all[0]:null;"
+                + "var need=!first;"
+                + "if(!need){need=all.length>1||first.getAttribute('content')!==WANT;}"
+                + "if(need){"
                 + "var h=document.head||document.documentElement;"
                 + "if(!h){return false;}"
-                + "m=document.createElement('meta');"
-                + "m.setAttribute('name','viewport');"
-                + "h.appendChild(m);"
+                + "for(var di=all.length-1;di>=0;di--){"
+                + "try{var p2=all[di].parentNode;if(p2){p2.removeChild(all[di]);}}catch(e){}"
                 + "}"
-                + "if(m.getAttribute('content')!==WANT){"
-                + "m.setAttribute('content',WANT);"
+                + "var nm=document.createElement('meta');"
+                + "nm.setAttribute('name','viewport');"
+                + "nm.setAttribute('content',WANT);"
+                + "h.appendChild(nm);"
                 // 视口一变，很多站点的 JS 布局（按窗口宽高算的那种）不会自己重算，
                 // 表现就是"内容只排了一部分 / 高度还是旧的，滑不动"。
                 // 派发一次 resize 让它们重新量一次。
@@ -250,31 +259,27 @@ public final class DesktopFit {
     }
 
     /**
-     * 本地 HTML 用：加载前直接改源码里的 viewport 声明。
+     * 加载前直接改源码里的 viewport 声明。
      *
-     * 能改源码就不用等脚本执行，第一帧就是电脑排版，不会先闪一下手机版。
-     * 处理顺序：有 viewport 就整个换掉 → 没有就插到 head 后面 → 连 head 都没有就放最前面。
+     * 统一把桌面 viewport 放到 head 最前面，并移除页面原来的所有 viewport：
+     * 有些站点会先写一段“是否手机”的判断脚本，后写 viewport；只在原位置替换时，
+     * 那段脚本仍会先读到手机宽度并缓存错误结果。提到最前面可保证页面的第一段
+     * 脚本执行前，innerWidth/clientWidth 和 CSS 断点都已经是电脑布局。
      */
     public static String applyViewportToHtml(String html) {
         if (html == null) {
             return null;
         }
         String meta = viewportMeta();
-        // 先替换已有的 viewport 声明（不区分大小写、不管属性顺序）
-        String replaced = html.replaceAll(
-                "(?i)<meta[^>]*name\\s*=\\s*['\"]viewport['\"][^>]*>",
-                Matcher.quoteReplacement(meta));
-        if (!replaced.equals(html)) {
-            return replaced;
-        }
-        // 没有 viewport 声明：插到 <head ...> 后面
-        Matcher m = Pattern.compile("(?i)<head[^>]*>").matcher(html);
+        String withoutOld = html.replaceAll(
+                "(?i)<meta[^>]*name\\s*=\\s*(['\"]?)viewport\\1[^>]*>", "");
+        Matcher m = Pattern.compile("(?i)<head[^>]*>").matcher(withoutOld);
         if (m.find()) {
             int end = m.end();
-            return html.substring(0, end) + meta + html.substring(end);
+            return withoutOld.substring(0, end) + meta + withoutOld.substring(end);
         }
         // 连 head 都没有：放到最前面
-        return meta + html;
+        return meta + withoutOld;
     }
 
     /** 电脑版要用的 viewport 声明（只写宽度，缩放交给 View 级的 setInitialScale） */

@@ -4,6 +4,23 @@
 
 更早的 1.0.1~1.0.3 未做记录。
 
+## v1.0.41 (69)
+- 修复：电脑模式双指滑动在部分网站仍然偏慢 —— 滚动彻底改成「页面内每帧自行滚动」：
+  手势开始只建一条「光标下元素 → 祖先 → 页面」的滚动候选链并缓存，之后每一帧由页面自己的
+  `requestAnimationFrame` 直接改 `scrollTop/scrollLeft`，不再让 Java 每 16ms 跨进程调脚本；
+  遇到 `scroll-behavior:smooth` 的站点临时改成 `auto`（否则每帧都在重新起平滑动画，越滑越粘），
+  结束手势后恢复原样；碰到 `scroll-snap` 临时关掉吸附；支持嵌套滚动容器、Shadow DOM
+- 修复：电脑模式仍显示手机样式 —— 新增 CSS 媒体查询改写：把样式表里的
+  `@media (hover: none/on-demand)`、`(pointer: coarse/none)` 等触摸设备条件改成恒假，
+  `(hover: hover)`、`(pointer: fine)` 改成恒真，纯靠 CSS 判断设备的站点也走电脑排版；
+  viewport 守护改成大小写不敏感、识别所有 `name=viewport` 的 meta 并在最前面插入重建；
+  文档开始脚本兜底提前接管视口（POST 页面、Service Worker 页面也能按电脑宽度排版）；
+  Client Hints 补齐 `Sec-CH-UA-Full-Version(-List)`、`Sec-CH-UA-WoW64`
+- 修改：电脑模式复制文字的手势 —— 去掉「双击选词复制」，改为：
+  先单击一下立刻松手（定下起点）→ 450ms 内立刻再按住并拖动选字 → 松手后自动复制选中的文字；
+  长按不拖动松手仍然是原来的「网页右键」菜单，长按后拖动则选字、松手复制
+- 其他：滚动手势状态与选区状态在切换页面时自动清空；复制内容支持 `\r`、`\t` 和 `\uXXXX` 转义
+
 ## v1.0.40 (68)
 - 修复：电脑模式仍显示手机样式（进一步根治）——上一版只在页面加载后改 viewport，
   但很多站点（搜狐等）在 `<head>` 的第一段脚本里读取 `innerWidth/clientWidth`，

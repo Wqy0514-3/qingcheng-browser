@@ -174,7 +174,10 @@ public final class DesktopFit {
                 // 内核已经把布局锁成手机宽度，只改 content、不“重建”meta，
                 // 内核不会重新选择视口（实测 clientWidth 仍停在 754）。
                 // 所以只要发现不止一条、或第一条内容不对，就全部移除、重建一条。
-                + "var all=document.querySelectorAll('meta[name=viewport]');"
+                + "function vpMetas(){var r=[];try{var ms=document.getElementsByTagName('meta');"
+                + "for(var vi=0;vi<ms.length;vi++){var vn=ms[vi].getAttribute('name');"
+                + "if(vn&&vn.toLowerCase()==='viewport')r.push(ms[vi]);}}catch(e){}return r;}"
+                + "var all=vpMetas();"
                 + "var first=all.length?all[0]:null;"
                 + "var need=!first;"
                 + "if(!need){need=all.length>1||first.getAttribute('content')!==WANT;}"
@@ -187,7 +190,7 @@ public final class DesktopFit {
                 + "var nm=document.createElement('meta');"
                 + "nm.setAttribute('name','viewport');"
                 + "nm.setAttribute('content',WANT);"
-                + "h.appendChild(nm);"
+                + "h.insertBefore(nm,h.firstChild);"
                 // 视口一变，很多站点的 JS 布局（按窗口宽高算的那种）不会自己重算，
                 // 表现就是"内容只排了一部分 / 高度还是旧的，滑不动"。
                 // 派发一次 resize 让它们重新量一次。
@@ -197,15 +200,55 @@ public final class DesktopFit {
                 + "}catch(e){return false;}}"
                 // 盯住这一条 meta 本身：页面改它的 content 时立刻纠正
                 + "function watchMeta(){try{"
-                + "var m=document.querySelector('meta[name=viewport]');"
-                + "if(m&&!m.__qcWatched){"
+                + "var ms=vpMetas();"
+                + "for(var wi=0;wi<ms.length;wi++){var m=ms[wi];if(!m.__qcWatched){"
                 + "m.__qcWatched=1;"
                 + "new MutationObserver(later).observe(m,"
                 + "{attributes:true,attributeFilter:['content']});"
                 + "}"
+                + "}}catch(e){}}"
+                // v1.0.41：还有站点用 CSS 媒体查询判断触摸设备，比如
+                // @media (hover: none) / (pointer: coarse)：JS 里 matchMedia 能骗过，
+                // CSS 里内核照样按真实触摸屏匹配 → 电脑模式下仍套用手机样式。
+                // 真电脑上这些条件都是 false；这里把样式表里这些媒体条件改写成
+                // 恒假（coarse/none）或恒真（fine/hover），让 CSS 也按电脑排版。
+                // 同源样式表可直接改 CSSOM；跨域拿不到 cssRules 的样式表跳过。
+                + "var cssScans=0,lastCss=0;"
+                + "function fixCss(){try{"
+                + "var sheets=document.styleSheets;var changed=0;"
+                + "function walkCss(rules,depth){"
+                + "var ch=0;if(!rules||depth>3)return 0;"
+                + "var lim=rules.length;if(lim>20000)lim=20000;"
+                + "for(var ri=0;ri<lim;ri++){"
+                + "var r=rules[ri];if(!r)continue;var tp=r.type;"
+                + "if(tp===4||tp===3){"
+                + "var ml=r.media;if(ml){var mt=ml.mediaText||'';"
+                + "if(mt&&mt!=='not all'&&/(hover|pointer)\\s*:/i.test(mt)&&!/^\\s*not\\b/i.test(mt)){"
+                + "var nt=mt.replace(/\\(\\s*(?:any-)?hover\\s*:\\s*(?:none|on-demand)\\s*\\)/ig,'(min-width: 999999px)')"
+                + ".replace(/\\(\\s*(?:any-)?pointer\\s*:\\s*(?:coarse|none)\\s*\\)/ig,'(min-width: 999999px)')"
+                + ".replace(/\\(\\s*(?:any-)?hover\\s*:\\s*hover\\s*\\)/ig,'(min-width: 0px)')"
+                + ".replace(/\\(\\s*(?:any-)?pointer\\s*:\\s*fine\\s*\\)/ig,'(min-width: 0px)');"
+                + "if(nt!==mt){try{ml.mediaText=nt;ch++;}catch(e){}}"
+                + "}}}"
+                + "if((tp===4||tp===12)&&r.cssRules){try{ch+=walkCss(r.cssRules,depth+1);}catch(e){}}"
+                + "}return ch;}"
+                + "for(var si=0;si<sheets.length;si++){"
+                + "var rules=null;try{rules=sheets[si].cssRules;}catch(e){continue;}"
+                + "if(!rules)continue;"
+                + "changed+=walkCss(rules,0);"
+                + "}return changed;}catch(e){return 0;}}"
+                + "function maybeCss(){try{"
+                + "if(cssScans>=14)return;"
+                + "var now=Date.now();if(now-lastCss<700)return;"
+                + "lastCss=now;cssScans++;fixCss();"
                 + "}catch(e){}}"
                 + "fix();"
                 + "watchMeta();"
+                + "maybeCss();"
+                + "try{document.addEventListener('load',function(ev){"
+                + "var t=ev.target;if(t&&t.tagName&&t.tagName.toUpperCase()==='LINK'){"
+                + "lastCss=0;cssScans=Math.min(cssScans,8);maybeCss();}"
+                + "},true);}catch(e){}"
                 // 页面还没建好 head 时 fix() 会失败——这时把"已装好"的标记撤掉，
                 // 不然后面几次注入都会被这个标记挡掉，视口就永远改不成了。
                 + "if(!fix()){window.__qcDesktopGuard=0;}"
@@ -215,7 +258,7 @@ public final class DesktopFit {
                 //    这里改成 180ms 最多纠正一次。
                 + "var pending=false;"
                 + "function later(){if(pending){return;}pending=true;"
-                + "setTimeout(function(){pending=false;fix();watchMeta();},180);}"
+                + "setTimeout(function(){pending=false;fix();watchMeta();maybeCss();},180);}"
                 //    只盯 head：viewport 声明本来就该在 head 里。
                 //    以前盯的是整个 document（还带 attributes 过滤），
                 //    信息流页面里到处是 <meta property=... content=...>，
@@ -229,7 +272,7 @@ public final class DesktopFit {
                 //    以前是 3 秒后改成永久每 1.2 秒跑一次，等于页面开着就一直有
                 //    一个定时器在跑；现在页面稳定后彻底不再打扰。
                 + "var n=0;"
-                + "var t=setInterval(function(){fix();watchMeta();if(++n>=20){clearInterval(t);}},250);"
+                + "var t=setInterval(function(){fix();watchMeta();maybeCss();if(++n>=20){clearInterval(t);}},250);"
                 + "}catch(e){}})()";
     }
 

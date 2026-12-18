@@ -6,7 +6,7 @@
 
 单 Activity 风格、无广告 SDK、无统计上报，依赖只有 AndroidX 和 ZXing，**可以完全离线构建**。
 
-当前版本：**v1.0.40（versionCode 68）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
+当前版本：**v1.0.41（versionCode 69）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
 [下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [许可证 GPL-3.0](LICENSE)
 
@@ -93,16 +93,16 @@
 
 支持 **Android 7.0（API 24）及以上**，安装包约 3.0 MB。
 
-1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.0.39.apk`
+1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.0.41.apk`
 2. 点击下载好的文件 → 系统提示「禁止安装未知来源应用」时，点「设置」把**允许安装未知应用**打开，再返回继续
 3. 安装完成，桌面出现「青橙浏览器」图标
 
-> 从 Releases 下载的包 SHA-256 为 `f31aed4a8151965c45b696677a95ec635758397df27bcfc076b0adaac1416a66`。
+> 从 Releases 下载的包 SHA-256 为 `48de2576599851a441d717bcb7485ef1cda2ee3278b569cf3e1c0502010f7281`。
 > 校验方法：`certutil -hashfile 文件名 SHA256`（Windows）或 `sha256sum 文件名`（macOS/Linux）。
 
 ### 微信下载的安装包变成 `.apk.1` 怎么装
 
-用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.0.39.apk.1` —— 微信给后缀偷偷加了个 `.1`，
+用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.0.41.apk.1` —— 微信给后缀偷偷加了个 `.1`，
 目的是防止「点一下就直接安装」。系统按后缀认不出这是安装包，所以点了没反应、或者提示打不开。
 **文件内容完全没坏，青橙浏览器可以直接装它，不需要改名。**
 
@@ -114,7 +114,7 @@
 1. 微信里打开这个文件 → 右上角「···」→ **「用其他应用打开」**
    （有的微信版本是点文件后底部直接出现「其他应用打开」）
 2. 在列表里选 **青橙浏览器**
-3. 青橙会把文件还原成 `qingcheng-browser-v1.0.39.apk` 并复制到自己的缓存，
+3. 青橙会把文件还原成 `qingcheng-browser-v1.0.41.apk` 并复制到自己的缓存，
    然后直接拉起系统安装界面
 4. 第一次会弹「需要授权」——点「去开启」，允许「青橙浏览器」安装未知来源的应用，返回后即开始安装
 

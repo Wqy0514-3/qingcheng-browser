@@ -143,6 +143,10 @@ public final class DesktopHtml {
             conn.setRequestProperty("Sec-CH-UA-Model", "\"\"");
             conn.setRequestProperty("Sec-CH-UA",
                     "\"Chromium\";v=\"120\", \"Google Chrome\";v=\"120\", \"Not_A Brand\";v=\"24\"");
+            conn.setRequestProperty("Sec-CH-UA-Full-Version", "\"120.0.0.0\"");
+            conn.setRequestProperty("Sec-CH-UA-Full-Version-List",
+                    "\"Chromium\";v=\"120.0.0.0\", \"Google Chrome\";v=\"120.0.0.0\", \"Not_A Brand\";v=\"24.0.0.0\"");
+            conn.setRequestProperty("Sec-CH-UA-WoW64", "?0");
 
             int code = conn.getResponseCode();
             String reason = conn.getResponseMessage();
@@ -204,8 +208,11 @@ public final class DesktopHtml {
                 return null;
             }
 
-            String rewritten = DesktopFit.applyViewportToHtml(headText);
-            rewritten = DesktopFingerprint.injectIntoHtml(rewritten);
+            // 先注入身份伪装脚本，再插 viewport：这样最终顺序是
+            // <head><meta viewport=1600><script 伪装></script>…，页面第一段脚本执行时
+            // 桌面宽度和桌面身份都已经生效（v1.0.41 调换顺序）。
+            String rewritten = DesktopFingerprint.injectIntoHtml(headText);
+            rewritten = DesktopFit.applyViewportToHtml(rewritten);
             byte[] headBytes = rewritten.getBytes(cs);
 
             // 手动同步 Set-Cookie，避免依赖内核对拦截响应的 Cookie 处理

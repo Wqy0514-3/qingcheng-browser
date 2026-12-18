@@ -124,6 +124,41 @@ public final class DesktopFingerprint {
                 + "uaFullVersion:'120.0.0.0'});},"
                 + "toJSON:function(){return{brands:B,mobile:false,platform:'Windows'};}"
                 + "};});"
+                + "}catch(e){}"
+                // ---- 9) v1.0.41：兜底提前接管视口 ----
+                // 万一某个页面没走到 DesktopHtml 的 HTML 改写（比如 POST 表单导航、
+                // Service Worker 生成的页面），这里在「文档开始」的第一时间把
+                // width=1600 的 viewport 塞进 head，抢在页面自己的判断脚本之前生效。
+                // 正常走过 HTML 改写的页面里这条 meta 已经是对的，这里什么都不改。
+                + "try{"
+                + "if(window.top===window){"
+                + "var want='width=1600, user-scalable=yes';"
+                + "var vpEnsure=function(){try{"
+                + "if(window.__qcDesktopOff)return;"
+                + "var head=document.head;if(!head)return;"
+                + "var ms=document.getElementsByTagName('meta');"
+                + "var found=null,cnt=0;"
+                + "for(var i=0;i<ms.length;i++){var nm=ms[i].getAttribute('name');"
+                + "if(nm&&nm.toLowerCase()==='viewport'){cnt++;if(!found)found=ms[i];}}"
+                + "if(cnt===1&&found.getAttribute('content')===want)return;"
+                + "for(var j=ms.length-1;j>=0;j--){var m2=ms[j];"
+                + "var n2=m2.getAttribute('name');"
+                + "if(n2&&n2.toLowerCase()==='viewport'&&m2.parentNode){"
+                + "m2.parentNode.removeChild(m2);}}"
+                + "var nm2=document.createElement('meta');"
+                + "nm2.setAttribute('name','viewport');"
+                + "nm2.setAttribute('content',want);"
+                + "head.insertBefore(nm2,head.firstChild);"
+                + "}catch(e){}};"
+                + "var vpObs=null;"
+                + "if(document.head){vpEnsure();}"
+                + "else{try{vpObs=new MutationObserver(vpEnsure);"
+                + "vpObs.observe(document,{childList:true,subtree:true});}catch(e){}}"
+                + "window.addEventListener('DOMContentLoaded',function(){vpEnsure();"
+                + "try{if(vpObs)vpObs.disconnect();}catch(e){}});"
+                + "setTimeout(function(){vpEnsure();"
+                + "try{if(vpObs)vpObs.disconnect();}catch(e){}},3000);"
+                + "}"
                 + "}catch(e){}";
     }
 

@@ -34,13 +34,16 @@ import org.json.JSONObject;
  *   单指滑动 —— 光标按比例跟着移动（触控板式相对位移，手指不会被光标的箭头挡住）；
  *               滑动只移动光标，绝不选字（v1.0.30 修正：以前被误判成拖拽划选）；
  *   轻点     —— 光标位置左键单击（派发真实触摸，输入框能聚焦、能弹输入法）；
- *   双击     —— 选中光标下的一个词，再弹「复制」确认（点复制才真正复制，
- *               避免选字/复制太敏感、误触）；
- *   长按     —— 光标位置右键菜单（打开/复制链接、保存/复制图片、复制选中的文字、刷新）；
+ *               v1.0.41 起，单击松开还会记下文字选区起点；
+ *   按住拖动选字 —— 单击松开后 450ms 内紧跟着再按住拖动（或长按 480ms 后拖动）：
+ *               选区从起点跟着光标拉出去，松手直接把拖动选中的文字复制进剪贴板；
+ *               双击不再选词弹确认；
+ *   长按     —— 不拖动就松手：光标位置右键菜单（打开/复制链接、保存/复制图片、
+ *               复制选中的文字、刷新）；
  *   双指点击 —— 右键单击（撤销内核里那次手势，直接弹右键菜单）；
- *   双指滑动 —— 滚动「光标所在位置」的那一层。做法：把双指位移交给网页脚本，
- *               脚本从光标下的元素往上找第一个真正能滚的容器（弹窗、列表、
- *               页面），直接改它的 scrollTop —— 弹窗里滚弹窗，弹到底才链到页面。
+ *   双指滑动 —— 滚动「光标所在位置」的那一层。做法：双指位移攒在 Java 里，
+ *               页面里的 requestAnimationFrame 循环每帧来取走并滚光标下的容器 ——
+ *               弹窗里滚弹窗，弹到底才链到页面。
  *               关键：overflow 为 hidden 的容器（Element UI 的 el-scrollbar 那类）
  *               也认，因为内核触摸滚动会跳过它、只滚外层大页面；
  *               为什么不用手指位置：触控板模式下手指落点跟光标无关，
@@ -72,8 +75,8 @@ public final class DeskMouse {
     private static final long LONG_PRESS_MS = 480;
     // 轻点持续超过这个时间就不当点击了（防止长按后松手又点一下）
     private static final long TAP_MAX_MS = 300;
-    // 两次轻点间隔小于这个时间算双击
-    private static final long DOUBLE_TAP_MS = 320;
+    // 一次「轻点」之后，多久之内再次按下才算「单击松开 → 立刻按住拖动」的连续动作
+    private static final long SELECT_CHAIN_MS = 450;
     // 双指按下后位移小于这个距离、时间短于下面这个值，就算「双指点击 = 右键」
     private static final int TWO_TAP_SLOP_DP = 14;
     private static final long TWO_TAP_MAX_MS = 340;
@@ -83,8 +86,6 @@ public final class DeskMouse {
     private static final int TWO_MODE_NONE = 0;
     private static final int TWO_MODE_SCROLL = 1;
     private static final int TWO_MODE_PINCH = 2;
-    // 双指滚动攒多久送进网页一次（16ms ≈ 每帧，太频繁纯耗电）
-    private static final long SCROLL_FLUSH_MS = 16;
 
     private final Activity activity;
     private final FrameLayout container;
@@ -98,8 +99,8 @@ public final class DeskMouse {
     private boolean externalMouseSeen;     // 见过真实鼠标事件，箭头交给系统画
 
     // 光标位置（容器坐标，左上角为原点；这是箭头尖的位置）
-    private float cx = -1;
-    private float cy = -1;
+    private volatile float cx = -1;
+    private volatile float cy = -1;
 
     // 当前手势状态
     private long downTime;
@@ -109,10 +110,18 @@ public final class DeskMouse {
     private boolean moved;                 // 本次手势是否已超出点击容差
     private boolean rightFired;            // 长按/双指右键已触发
     private boolean webStreaming;          // 触控已整段转给 WebView（双指）
-    private boolean doublePending;         // 上一次轻点在等第二次
-    private long lastTapTime;
-    private float lastTapX, lastTapY;
     private long lastHoverAt;
+
+    // 复制手势（v1.0.41）：单击松开记下起点 → 立刻按住拖动选字 → 松手复制。
+    // 旧的「双击选词弹确认」「长按弹菜单里复制所选」都并到这一套里。
+    private boolean selAnchorValid;        // 刚单击过，页面里记了选区起点
+    private long selAnchorTime;
+    private boolean chainPress;            // 本次按下是不是「单击后立刻又按下」（单击→按住拖动的第二步）
+    private boolean selecting;             // 正在按住拖动选字
+    private boolean selectMoved;           // 本次拖动真的动过（区分长按未拖动 = 右键菜单）
+    private boolean selectByLongPress;     // 这次选字是长按触发的（没拖动就弹右键菜单）
+    private float selectDist;              // 进入选字状态后手指真正移动的累计距离（滤掉长按时的抖动）
+    private boolean selUpdatePosted;       // 选区的 JS 刷新是否已排期
 
     // 双指手势：用来区分「双指点击」（右键）和「双指滑动」（滚动/缩放）
     private float twoStartX, twoStartY;
@@ -123,40 +132,34 @@ public final class DeskMouse {
     private float twoLastCx, twoLastCy;    // 双指中心（滚动模式逐帧算位移用）
     private float twoStartDist;            // 双指起始间距（区分捏合用）
 
-    // 双指滚动：把双指位移攒起来交给网页脚本，由脚本在「光标位置」
-    // 往上找真正能滚的容器（弹窗、列表、页面）直接改 scrollTop。
+    // 双指滚动（v1.0.41）：位移继续由 Java 攒，但不再每 16ms 从 Java 调一遍脚本；
+    // 页面里装一个 requestAnimationFrame 循环，每帧主动调用 QCDesk.pullScroll()
+    // 取走最新位移并滚动，和屏幕刷新同拍，延迟更低、也不会每帧编译一段 JS。
+    private final Object scrollLock = new Object();
     private float scrollDx, scrollDy;      // 攒下的位移（容器物理像素）
-    private boolean scrollFlushPosted;     // 是否已排了「送进网页」的定时
-    private boolean trackerInstalled;      // 记录鼠标位置的脚本是否已装好（装过就不重复注入）
+    private volatile int scrollVW, scrollVH; // 当前容器宽高（物理像素）
+    private boolean trackerInstalled;      // 记录鼠标位置 / 选字 / 滚动的脚本是否已装好
     private boolean scrollingFlagged;      // 是否已经告诉页面「正在滑动」
 
     private final Runnable longPressTask = new Runnable() {
         @Override
         public void run() {
-            if (enabled && !moved && !webStreaming) {
-                rightFired = true;
-                showRightClickMenu();
+            if (enabled && !moved && !webStreaming && !selecting) {
+                // 长按不再直接弹右键菜单：先进入「按住拖动选字」状态。
+                // 接着拖动 → 选字、松手复制；不拖动直接松手 → 仍弹原来的右键菜单。
+                beginSelect(true);
             }
         }
     };
 
-    /** 把攒下的双指位移送进网页：由脚本在光标处找可滚容器并滚动 */
-    private final Runnable scrollFlush = new Runnable() {
+    /** 选区跟随光标刷新（节流到约一帧一次，不把 evaluateJavascript 刷爆） */
+    private final Runnable selUpdateTask = new Runnable() {
         @Override
         public void run() {
-            scrollFlushPosted = false;
-            float dx = scrollDx;
-            float dy = scrollDy;
-            scrollDx = 0;
-            scrollDy = 0;
-            if (dx == 0 && dy == 0) {
-                return;
+            selUpdatePosted = false;
+            if (selecting) {
+                updateSelectionJs();
             }
-            int vw = container.getWidth();
-            int vh = container.getHeight();
-            js(String.format(java.util.Locale.US,
-                    "window.__qcScrollAt&&window.__qcScrollAt(%f,%f,%f,%f,%d,%d);",
-                    dx, dy, cx, cy, vw, vh));
         }
     };
 
@@ -228,6 +231,20 @@ public final class DeskMouse {
     /** 页面开始加载时调一次：新页面里还没有那个脚本，要重新装 */
     public void onPageStarted() {
         trackerInstalled = false;
+        // 新文档里没有旧的 __qcScrolling 等状态：重置，免得沿用上一页的「正在滑动」卡住
+        scrollingFlagged = false;
+        selecting = false;
+        selectMoved = false;
+        selectByLongPress = false;
+        selUpdatePosted = false;
+        selAnchorValid = false;
+        chainPress = false;
+        ui.removeCallbacks(longPressTask);
+        ui.removeCallbacks(selUpdateTask);
+        synchronized (scrollLock) {
+            scrollDx = 0;
+            scrollDy = 0;
+        }
     }
 
     private void injectTracker() {
@@ -236,119 +253,284 @@ public final class DeskMouse {
         }
         trackerInstalled = true;
         try {
-            web.evaluateJavascript(
-                    "(function(){if(window.__qcDeskHook)return;window.__qcDeskHook=1;"
-                            + "window.__qcDeskEl=null;window.__qcDeskX=0;window.__qcDeskY=0;"
-                            + "document.addEventListener('mousemove',function(e){"
-                            + "window.__qcDeskEl=e.target;window.__qcDeskX=e.clientX;"
-                            + "window.__qcDeskY=e.clientY;},true);"
-                            // 双击选词：选中光标位置下的一个词（英文/数字按整词，
-                            // 中文按连续汉字、限 8 字避免选一整句），返回选中的文字。
-                            // 注意只负责"选中"，复制由 Java 侧弹确认框再决定，
-                            // 这样双击不会误复制（用户反馈选字/复制太敏感）。
-                            + "window.__qcSelectWord=function(){"
-                            + "try{"
-                            + "var x=window.__qcDeskX||0,y=window.__qcDeskY||0;"
-                            + "if(!document.caretRangeFromPoint)return '';"
-                            + "var r=document.caretRangeFromPoint(x,y);"
-                            + "if(!r)return '';"
-                            + "var n=r.startContainer,o=r.startOffset;"
-                            + "if(!n||n.nodeType!==3)return '';"
-                            + "var s=n.nodeValue||'';"
-                            + "if(o<0||o>s.length)return '';"
-                            + "var isw=function(c){if(!c)return false;var u=c.charCodeAt(0);"
-                            + "return (u>=48&&u<=57)||(u>=65&&u<=90)||(u>=97&&u<=122)"
-                            + "||u===95||u===45;};"
-                            + "var isCJK=function(c){if(!c)return false;var u=c.charCodeAt(0);"
-                            + "return (u>=0x4e00&&u<=0x9fff)||(u>=0x3400&&u<=0x4dbf);};"
-                            + "var a=o,b=o;"
-                            + "while(a>0){var c1=s.charAt(a-1);if(isw(c1)||isCJK(c1))a--;else break;}"
-                            + "while(b<s.length){var c2=s.charAt(b);if(isw(c2)||isCJK(c2))b++;else break;}"
-                            + "if(a===b)return '';"
-                            + "var ch=s.charAt(o)||s.charAt(a)||'';"
-                            + "if(isCJK(ch)&&(b-a)>8){b=a+8;}"
-                            + "var rng=document.createRange();"
-                            + "rng.setStart(n,a);rng.setEnd(n,b);"
-                            + "var sel=window.getSelection();"
-                            + "sel.removeAllRanges();sel.addRange(rng);"
-                            + "return sel.toString();"
-                            + "}catch(e){return '';}};"
-                            // 双指滚动：在光标位置（物理坐标实时换算成 CSS 坐标）往上找
-                            // 第一个真正能滚的容器，直接改它的 scrollTop。
-                            // 关键：overflow 为 hidden 的容器（el-scrollbar 那类）也认，
-                            // 内核触摸滚动会跳过它、只滚外层页面，所以这里自己滚。
-                            //
-                            // 性能（v1.0.39）：以前每帧都重新 elementFromPoint + 逐层
-                            // getComputedStyle 找容器，一帧要读几千个元素的样子和位置，
-                            // 页面越重越卡（用户说的"双指滑动有的网页很慢"）。
-                            // 现在：第一次找到的容器缓存起来（window.__qcScrollTarget），
-                            // 之后每帧只改它的 scrollTop；只有滚到头了才重新找。
-                            + "window.__qcScrollAt=function(dx,dy,cx,cy,vw,vh){"
-                            + "try{"
-                            + "var vv=window.visualViewport||null;"
-                            + "var lw=window.innerWidth||document.documentElement.clientWidth||1;"
-                            + "var lh=window.innerHeight||document.documentElement.clientHeight||1;"
-                            + "var kx=(vw>0)?(lw/vw):1;if(!(kx>0))kx=1;"
-                            + "var ky=(vh>0)?(lh/vh):1;if(!(ky>0))ky=1;"
-                            + "var ox=vv?vv.offsetLeft:0,oy=vv?vv.offsetTop:0;"
-                            + "var x=cx*kx+ox,y=cy*ky+oy;"
-                            + "var sx=-dx*kx,sy=-dy*ky;"
-                            + "var vert=Math.abs(sy)>=Math.abs(sx);"
-                            + "var amt=vert?sy:sx;"
-                            // 1) 先用上一次找到的容器（省掉每帧 elementFromPoint + getComputedStyle）
-                            + "var t=window.__qcScrollTarget;"
-                            + "if(t&&t.isConnected){"
-                            // 只读 scrollTop：它不会触发布局重算；
-                            // scrollHeight/clientHeight 会强制重排，页面重的时候很贵，
-                            // 所以把「还能滚多少」缓存起来，隔十几帧再校一次。
-                            + "var cur=vert?t.scrollTop:t.scrollLeft;"
-                            + "var max=window.__qcScrollMax;"
-                            + "if(max===null||max===undefined){"
-                            + "max=vert?(t.scrollHeight-t.clientHeight):(t.scrollWidth-t.clientWidth);"
-                            + "window.__qcScrollMax=max;}"
-                            + "if(max>2&&((amt>0&&cur<max-1)||(amt<0&&cur>1))){"
-                            + "if(vert)t.scrollTop+=amt;else t.scrollLeft+=amt;"
-                            + "window.__qcScrollFrames=(window.__qcScrollFrames||0)+1;"
-                            + "if(window.__qcScrollFrames%15===0){"
-                            + "window.__qcScrollMax=vert?(t.scrollHeight-t.clientHeight)"
-                            + ":(t.scrollWidth-t.clientWidth);}"
-                            + "return 'CACHED';"
-                            + "}"
-                            + "window.__qcScrollTarget=null;window.__qcScrollMax=null;"
-                            + "}"
-                            // 2) 重新找（只在手势开始或滚到头时执行一次）
-                            + "var el=document.elementFromPoint(x,y);"
-                            + "var n=0;"
-                            + "while(el&&el!==document.documentElement&&el!==document.body&&n++<40){"
-                            + "var max2=vert?(el.scrollHeight-el.clientHeight):(el.scrollWidth-el.clientWidth);"
-                            // 先用尺寸筛一遍：明显不能滚的容器直接跳过，不去算它的样式
-                            + "if(max2>2){"
-                            + "var cs=null;try{cs=getComputedStyle(el);}catch(e){break;}"
-                            + "if(cs){"
-                            + "var ov=vert?cs.overflowY:cs.overflowX;"
-                            + "var cur2=vert?el.scrollTop:el.scrollLeft;"
-                            + "var can=(ov==='auto'||ov==='scroll'||ov==='overlay'||ov==='hidden');"
-                            + "if(can&&((amt>0&&cur2<max2-1)||(amt<0&&cur2>1))){"
-                            + "if(vert)el.scrollTop+=amt;else el.scrollLeft+=amt;"
-                            + "window.__qcScrollTarget=el;"
-                            + "return (el.className&&el.className.split)?(el.tagName+'.'+String(el.className).split(' ')[0]):el.tagName;"
-                            + "}"
-                            + "}"
-                            + "}"
-                            + "el=el.parentElement;"
-                            + "}"
-                            + "var se=document.scrollingElement||document.documentElement;"
-                            + "if(se){"
-                            + "if(vert)se.scrollTop+=amt;else se.scrollLeft+=amt;"
-                            // 页面本身也是滚动容器，一样缓存起来，别每帧重找
-                            + "window.__qcScrollTarget=se;"
-                            + "window.__qcScrollMax=vert?(se.scrollHeight-se.clientHeight)"
-                            + ":(se.scrollWidth-se.clientWidth);"
-                            + "}"
-                            + "return 'PAGE';"
-                            + "}catch(e){return null;}};})();", null);
+            web.evaluateJavascript(trackerJs(), null);
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * 页面里的小工具脚本（v1.0.41 重写）：
+     *   1. 记录光标最后经过的元素（右键菜单判断链接/图片用）；
+     *   2. 新复制手势的选区：__qcSelAnchorAt / __qcSelUpdate / __qcSelText；
+     *   3. 双指滚动引擎：页面自己用 requestAnimationFrame 每帧来 QCDesk.pullScroll()
+     *      取走最新位移并滚动（和屏幕刷新同拍），不再由 Java 每 16ms 调一遍脚本。
+     *
+     * 滚动引擎这一版重点修的几件事（用户反馈「有的网站双指滑动慢」）：
+     *   - 有些站点 html{scroll-behavior:smooth}，直接改 scrollTop 会被内核当成平滑滚动
+     *     慢慢动画，越滑越粘 → 滚动期间临时改成 auto；scroll-snap 同理临时关掉。
+     *   - 页面真正的滚动容器挂在 body 上（body{height:100%;overflow:auto}）时，
+     *     以前只找 documentElement，永远滚不动还每帧重找 → 现在 body/html/
+     *     scrollingElement 都算候选。
+     *   - 以前滚到头每一帧都重新 elementFromPoint + 逐层 getComputedStyle；
+     *     现在一次手势只建一条「从光标处到根」的候选链，滚完内层接着滚外层，
+     *     滚到头也只在链上走，不再每帧满页面找。
+     *   - 支持 shadow DOM 里的滚动容器。
+     */
+    private static String trackerJs() {
+        return """
+(function(){
+if(window.__qcDeskHook)return;
+window.__qcDeskHook=1;
+window.__qcDeskEl=null;window.__qcDeskX=0;window.__qcDeskY=0;
+document.addEventListener('mousemove',function(e){
+window.__qcDeskEl=e.target;window.__qcDeskX=e.clientX;window.__qcDeskY=e.clientY;
+},true);
+
+/* 物理坐标(容器像素) -> 页面 CSS 坐标 */
+window.__qcCssPoint=function(cx,cy,vw,vh){
+try{
+var vv=window.visualViewport||null;
+var lw=window.innerWidth||document.documentElement.clientWidth||1;
+var lh=window.innerHeight||document.documentElement.clientHeight||1;
+var kx=(vw>0)?(lw/vw):1;if(!(kx>0))kx=1;
+var ky=(vh>0)?(lh/vh):1;if(!(ky>0))ky=1;
+var ox=vv?vv.offsetLeft:0,oy=vv?vv.offsetTop:0;
+return {x:cx*kx+ox,y:cy*ky+oy};
+}catch(e){return {x:cx,y:cy};}
+};
+
+/* ============ 选字（v1.0.41 新复制手势） ============ */
+window.__qcSelAnchor=null;
+window.__qcSelLast='';
+window.__qcSelAnchorAt=function(cx,cy,vw,vh){
+try{
+var p=window.__qcCssPoint(cx,cy,vw,vh);
+var r=(document.caretRangeFromPoint)?document.caretRangeFromPoint(p.x,p.y):null;
+if(!r||!r.startContainer){window.__qcSelAnchor=null;return '';}
+window.__qcSelAnchor={n:r.startContainer,o:r.startOffset,x:p.x,y:p.y};
+window.__qcSelLast='';
+try{var s=window.getSelection();if(s)s.removeAllRanges();}catch(e){}
+return '1';
+}catch(e){window.__qcSelAnchor=null;return '';}
+};
+window.__qcSelUpdate=function(cx,cy,vw,vh){
+try{
+var a=window.__qcSelAnchor;
+if(!a||!a.n)return '';
+if(a.n.isConnected===false)return window.__qcSelLast||'';
+var p=window.__qcCssPoint(cx,cy,vw,vh);
+var x=p.x,y=p.y;
+if(Math.abs(x-a.x)<1&&Math.abs(y-a.y)<1)return window.__qcSelLast||'';
+var r=document.caretRangeFromPoint?document.caretRangeFromPoint(x,y):null;
+if(!r||!r.startContainer)return window.__qcSelLast||'';
+var rng=document.createRange();
+rng.setStart(a.n,a.o);
+rng.setEnd(r.startContainer,r.startOffset);
+if(rng.collapsed&&!(a.n===r.startContainer&&a.o===r.startOffset)){
+rng.setStart(r.startContainer,r.startOffset);
+rng.setEnd(a.n,a.o);
+}
+var sel=window.getSelection();
+sel.removeAllRanges();sel.addRange(rng);
+window.__qcSelLast=String(sel.toString()||'');
+return window.__qcSelLast;
+}catch(e){return window.__qcSelLast||'';}
+};
+window.__qcSelText=function(){
+try{var s=window.getSelection();return s?String(s.toString()||''):'';}catch(e){return '';}
+};
+
+/* ============ 双指滚动引擎（v1.0.41） ============ */
+window.__qcScrollSaved=[];
+window.__qcScrollSaveStyle=function(el,prop,val){
+try{
+var old=el.style.getPropertyValue(prop),pri=el.style.getPropertyPriority(prop);
+el.style.setProperty(prop,val,'important');
+window.__qcScrollSaved.push({el:el,prop:prop,old:old,pri:pri});
+}catch(e){}
+};
+window.__qcScrollRestore=function(){
+try{
+var arr=window.__qcScrollSaved||[];
+for(var i=arr.length-1;i>=0;i--){
+try{
+var a=arr[i];
+if(a.old)a.el.style.setProperty(a.prop,a.old,a.pri);
+else a.el.style.removeProperty(a.prop);
+}catch(e){}
+}
+}catch(e){}
+window.__qcScrollSaved=[];
+};
+window.__qcScrollChain=null;window.__qcScrollIdx=0;window.__qcScrollTarget=null;
+window.__qcScrollRaf=0;window.__qcScrollFrames=0;window.__qcScrollDir=0;window.__qcScrollNeedBuild=true;
+window.__qcScrollEndStreak=0;
+
+window.__qcPrepScrollTarget=function(el){
+try{
+var cs=getComputedStyle(el);
+if(!cs)return;
+if(cs.scrollBehavior==='smooth'){
+window.__qcScrollSaveStyle(el,'scroll-behavior','auto');
+}
+var snap=cs.scrollSnapType||'';
+if(snap&&snap!=='none'){
+window.__qcScrollSaveStyle(el,'scroll-snap-type','none');
+}
+}catch(e){}
+};
+
+window.__qcBuildScrollChain=function(x,y){
+var arr=[];var seen=[];
+function add(el){
+try{
+if(!el||seen.indexOf(el)>=0)return;
+seen.push(el);
+var se=document.scrollingElement;
+var isRoot=(el===document.body||el===document.documentElement||el===se);
+var mh=el.scrollHeight-el.clientHeight;
+var mw=el.scrollWidth-el.clientWidth;
+if(mh<=2&&mw<=2)return;
+if(!isRoot){
+var cs=null;try{cs=getComputedStyle(el);}catch(e){}
+if(!cs)return;
+var oy=cs.overflowY,ox=cs.overflowX;
+var ok=(oy==='auto'||oy==='scroll'||oy==='overlay'||oy==='hidden'||
+ox==='auto'||ox==='scroll'||ox==='overlay'||ox==='hidden');
+if(!ok)return;
+}
+arr.push({el:el,mh:mh,mw:mw});
+}catch(e){}
+}
+function addUp(node){
+var n=0;
+while(node&&n++<60){add(node);node=node.parentElement;}
+}
+try{
+var el=document.elementFromPoint(x,y);
+var orig=el;
+var guard=0;
+while(el&&el.shadowRoot&&guard++<8){
+try{
+var inner=el.shadowRoot.elementFromPoint(x,y);
+if(!inner||inner===el)break;
+addUp(inner);el=inner;
+}catch(e){break;}
+}
+if(orig)addUp(orig);
+add(document.body);
+add(document.documentElement);
+add(document.scrollingElement);
+}catch(e){}
+return arr;
+};
+
+window.__qcScrollStep=function(sx,sy,vert){
+try{
+var amt=vert?sy:sx;
+if(!amt)return '';
+var dir=amt>0?1:-1;
+if(window.__qcScrollDir&&window.__qcScrollDir!==dir){window.__qcScrollIdx=0;}
+window.__qcScrollDir=dir;
+var chain=window.__qcScrollChain||[];
+var i=window.__qcScrollIdx||0;
+while(i<chain.length){
+var it=chain[i];var el=it.el;
+if(!el||it.dead||el.isConnected===false){i++;continue;}
+var max=vert?it.mh:it.mw;
+if(!(max>2)){i++;continue;}
+var cur=vert?el.scrollTop:el.scrollLeft;
+var can=(amt>0)?(cur<max-0.5):(cur>0.5);
+if(can){
+window.__qcScrollIdx=i;
+if(window.__qcScrollTarget!==el){
+window.__qcScrollTarget=el;
+window.__qcPrepScrollTarget(el);
+}
+if(vert)el.scrollTop=cur+amt;else el.scrollLeft=cur+amt;
+/* 有的容器 scrollHeight 大于 clientHeight 其实滚不动（比如 overflow 冒泡到视口
+   的 body、或是被 scroll-snap/内核吃掉的元素）：真改不动就把它标死、换下一个候选 */
+var after=vert?el.scrollTop:el.scrollLeft;
+if(Math.abs(amt)>=1&&Math.abs(after-cur)<0.01){
+it.dead=1;i++;continue;
+}
+window.__qcScrollFrames++;
+window.__qcScrollEndStreak=0;
+if(window.__qcScrollFrames%20===0){
+try{
+it.mh=el.scrollHeight-el.clientHeight;
+it.mw=el.scrollWidth-el.clientWidth;
+}catch(e){}
+}
+return 'OK';
+}
+i++;
+}
+if(window.__qcScrollIdx!==i)window.__qcScrollIdx=i;
+window.__qcScrollEndStreak=(window.__qcScrollEndStreak||0)+1;
+if(window.__qcScrollEndStreak>=30){
+window.__qcScrollEndStreak=0;
+window.__qcScrollNeedBuild=true;
+}
+return 'END';
+}catch(e){return null;}
+};
+window.__qcScrollAt=function(dx,dy,cx,cy,vw,vh){
+try{
+var p=window.__qcCssPoint(cx,cy,vw,vh);
+var lw=window.innerWidth||document.documentElement.clientWidth||1;
+var lh=window.innerHeight||document.documentElement.clientHeight||1;
+var kx=(vw>0)?(lw/vw):1;if(!(kx>0))kx=1;
+var ky=(vh>0)?(lh/vh):1;if(!(ky>0))ky=1;
+var sx=-dx*kx,sy=-dy*ky;
+var vert=Math.abs(sy)>=Math.abs(sx);
+if(!window.__qcScrollChain||window.__qcScrollNeedBuild){
+window.__qcScrollChain=window.__qcBuildScrollChain(p.x,p.y);
+window.__qcScrollIdx=0;window.__qcScrollDir=0;window.__qcScrollNeedBuild=false;
+window.__qcScrollFrames=0;window.__qcScrollEndStreak=0;
+}
+return window.__qcScrollStep(sx,sy,vert);
+}catch(e){return null;}
+};
+window.__qcScrollBegin=function(){
+try{
+window.__qcScrollRestore();
+window.__qcScrollChain=null;window.__qcScrollIdx=0;window.__qcScrollTarget=null;
+window.__qcScrollNeedBuild=true;window.__qcScrollFrames=0;window.__qcScrollDir=0;
+window.__qcScrollEndStreak=0;
+if(!window.__qcScrollRaf){
+window.__qcScrollRaf=requestAnimationFrame(window.__qcScrollLoop);
+}
+}catch(e){}
+};
+window.__qcScrollLoop=function(){
+window.__qcScrollRaf=0;
+try{
+if(!window.__qcScrolling)return;
+var s='';
+try{
+if(window.QCDesk&&window.QCDesk.pullScroll)s=String(window.QCDesk.pullScroll()||'');
+}catch(e){}
+if(s){
+var a=s.split(',');
+if(a.length>=6){
+window.__qcScrollAt(parseFloat(a[0]),parseFloat(a[1]),parseFloat(a[2]),parseFloat(a[3]),parseFloat(a[4]),parseFloat(a[5]));
+}
+}
+}catch(e){}
+if(window.__qcScrolling){window.__qcScrollRaf=requestAnimationFrame(window.__qcScrollLoop);}
+};
+window.__qcScrollEnd=function(){
+try{
+if(window.__qcScrollRaf){cancelAnimationFrame(window.__qcScrollRaf);window.__qcScrollRaf=0;}
+window.__qcScrollRestore();
+}catch(e){}
+window.__qcScrollChain=null;window.__qcScrollIdx=0;window.__qcScrollTarget=null;
+};
+/* 脚本注入前页面如果已经被标记为「正在滑动」，补启一次 rAF 循环 */
+if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
+})();
+""";
     }
 
     private void placeCursorAtCenter() {
@@ -516,6 +698,18 @@ public final class DeskMouse {
                 twoMaxMove = 0;
                 twoGesture = false;
                 twoMode = TWO_MODE_NONE;
+                // v1.0.41：单击松开后紧跟着的这一次按下，算「单击 → 立刻按住拖动」的第二步
+                chainPress = selAnchorValid
+                        && (e.getEventTime() - selAnchorTime) <= SELECT_CHAIN_MS;
+                if (!chainPress) {
+                    selAnchorValid = false;
+                }
+                selecting = false;
+                selectMoved = false;
+                selectByLongPress = false;
+                selectDist = 0;
+                selUpdatePosted = false;
+                ui.removeCallbacks(selUpdateTask);
                 ui.removeCallbacks(longPressTask);
                 ui.postDelayed(longPressTask, LONG_PRESS_MS);
                 return true;
@@ -525,6 +719,15 @@ public final class DeskMouse {
                 // 「滑动」（滚光标所在区域）还是「捏合」（缩放页面）。
                 // 同时记下「双指起点」，松手时如果几乎没动，就当作双指点击 = 右键。
                 ui.removeCallbacks(longPressTask);
+                if (selecting) {                     // 拖选到一半又落第二根手指：放弃这次选字
+                    selecting = false;
+                    selectMoved = false;
+                    selectByLongPress = false;
+                    selUpdatePosted = false;
+                    ui.removeCallbacks(selUpdateTask);
+                }
+                selAnchorValid = false;
+                chainPress = false;
                 moved = true;
                 twoGesture = true;
                 twoStartTime = e.getEventTime();
@@ -571,12 +774,34 @@ public final class DeskMouse {
                 if (!moved && (totalX > slop || totalY > slop)) {
                     moved = true;
                     ui.removeCallbacks(longPressTask);   // 手指动了就不算长按
+                    if (chainPress && selAnchorValid) {
+                        // v1.0.41：刚单击松开，紧跟着按下并拖动 → 进入「按住拖动选字」。
+                        // 起点是上一步单击时记下的光标位置，拖动时选区跟着光标走。
+                        selecting = true;
+                        selectMoved = false;
+                        selectByLongPress = false;
+                        selectDist = 0;
+                        chainPress = false;
+                    }
                 }
                 if (!moved) {
                     return true;                          // 还没到点击容差，连光标都不动
                 }
-                // 单指滑动 = 只移动光标。以前这里会把慢速滑动当成「按住拖拽划选」，
-                // 结果一移光标就选出一片文字，v1.0.30 起彻底去掉。
+                if (selecting) {
+                    // 拖动选字：光标照常跟手走，选区从起点一直拉到光标处；松手才复制
+                    selectDist += Math.abs(dx) + Math.abs(dy);
+                    if (!selectMoved && selectDist < 4f * density) {
+                        return true;                      // 长按时的细微抖动不算拖动，不选字
+                    }
+                    selectMoved = true;
+                    moveCursor(dx, dy);
+                    syncHover();
+                    scheduleSelectionUpdate();
+                    return true;
+                }
+                // 普通单指滑动 = 只移动光标，不选字
+                selAnchorValid = false;                   // 光标移走了，之前单击记的起点作废
+                chainPress = false;
                 moveCursor(dx, dy);
                 syncHover();
                 return true;
@@ -600,6 +825,26 @@ public final class DeskMouse {
             case MotionEvent.ACTION_UP: {
                 ui.removeCallbacks(longPressTask);
                 setScrollingFlag(false);
+                if (selecting) {
+                    // v1.0.41 新复制手势：松手 → 只有「真正拖动过」才复制拖动选中的文字。
+                    // 长按进入选字但没拖动就松手 → 仍弹原来的右键菜单（打开链接/保存图片等）。
+                    selecting = false;
+                    selUpdatePosted = false;
+                    ui.removeCallbacks(selUpdateTask);
+                    boolean dragged = selectMoved;
+                    boolean byLongPress = selectByLongPress;
+                    selectMoved = false;
+                    selectByLongPress = false;
+                    selAnchorValid = false;
+                    chainPress = false;
+                    if (dragged) {
+                        updateSelectionJs();          // 用松手时的最终光标位置收尾
+                        copySelectionNow();
+                    } else if (byLongPress) {
+                        showRightClickMenu();
+                    }
+                    return true;
+                }
                 if (webStreaming) {
                     // 双指几乎没动、时间又短 → 双指点击。先给内核发 CANCEL 撤销这次手势
                     //（否则它可能判成一次点击/惯性），再弹右键菜单。
@@ -635,7 +880,7 @@ public final class DeskMouse {
                     return true;
                 }
                 if (!moved && held <= TAP_MAX_MS) {
-                    doTap();
+                    doTap();                             // 单击松开：点一下，并记下选区起点
                 }
                 return true;
             }
@@ -720,13 +965,12 @@ public final class DeskMouse {
                 startWebStream(e);
                 return;
             }
-            // 进入滚动：把从手势开始到现在的累计位移攒下来，稍后交给网页脚本滚。
-            scrollDx += cxm - twoLastCx;
-            scrollDy += cym - twoLastCy;
+            // 进入滚动：把从手势开始到现在的累计位移攒下来，
+            // 页面里的 rAF 循环下一帧自己来 pullScroll() 取走并滚。
+            addScroll(cxm - twoLastCx, cym - twoLastCy);
             twoLastCx = cxm;
             twoLastCy = cym;
             setScrollingFlag(true);
-            scheduleScrollFlush();
             return;
         }
         if (twoMode == TWO_MODE_PINCH) {
@@ -736,19 +980,38 @@ public final class DeskMouse {
             twoLastCy = cym;
             return;
         }
-        // 滚动模式：把这一帧的双指位移攒下来，交给网页脚本滚光标下的容器
-        scrollDx += cxm - twoLastCx;
-        scrollDy += cym - twoLastCy;
+        // 滚动模式：把这一帧的双指位移攒下来，页面 rAF 每帧来取
+        addScroll(cxm - twoLastCx, cym - twoLastCy);
         twoLastCx = cxm;
         twoLastCy = cym;
-        scheduleScrollFlush();
     }
 
-    /** 有位移就排一个「送进网页」的定时（每帧最多一次） */
-    private void scheduleScrollFlush() {
-        if (!scrollFlushPosted) {
-            scrollFlushPosted = true;
-            ui.postDelayed(scrollFlush, SCROLL_FLUSH_MS);
+    /** 双指滚动位移入账（页面线程会并发读，必须加锁） */
+    private void addScroll(float dx, float dy) {
+        if (dx == 0f && dy == 0f) {
+            return;
+        }
+        synchronized (scrollLock) {
+            scrollDx += dx;
+            scrollDy += dy;
+        }
+    }
+
+    /**
+     * 页面 rAF 循环每帧调用：取走攒下的双指位移并重置。
+     * 返回 "dx,dy,cx,cy,vw,vh"；没有位移返回空串。
+     * 注意这是 @JavascriptInterface，跑在 WebView 的 JavaBridge 线程，不是 UI 线程。
+     */
+    public String pullScroll() {
+        synchronized (scrollLock) {
+            if (scrollDx == 0f && scrollDy == 0f) {
+                return "";
+            }
+            float dx = scrollDx, dy = scrollDy;
+            scrollDx = 0f;
+            scrollDy = 0f;
+            return String.format(java.util.Locale.US, "%f,%f,%f,%f,%d,%d",
+                    dx, dy, cx, cy, scrollVW, scrollVH);
         }
     }
 
@@ -758,17 +1021,25 @@ public final class DeskMouse {
      * 页面里那些自动扫描 DOM 的脚本（弹窗救援就是其中一个）看到这个标记
      * 就会先歇一歇——扫描要读几千个元素的样子和位置，正好和滚动的重排抢主线程，
      * 页面越重越卡（用户反馈的"双指滑动有的网页很慢"）。
+     * v1.0.41：同时启停页面里的 rAF 滚动循环（每帧主动拉位移，不再由 Java 每 16ms 推脚本）。
      */
     private void setScrollingFlag(boolean on) {
         if (on == scrollingFlagged) {
             return;
         }
         scrollingFlagged = on;
-        js(on ? "window.__qcScrolling=1;" : "window.__qcScrolling=0;");
+        if (on) {
+            scrollVW = container.getWidth();
+            scrollVH = container.getHeight();
+            js("window.__qcScrolling=1;window.__qcScrollBegin&&window.__qcScrollBegin();");
+        } else {
+            js("window.__qcScrolling=0;window.__qcScrollEnd&&window.__qcScrollEnd();");
+        }
     }
 
     private void resetGesture() {
         ui.removeCallbacks(longPressTask);
+        ui.removeCallbacks(selUpdateTask);
         moved = false;
         rightFired = false;
         webStreaming = false;
@@ -776,9 +1047,68 @@ public final class DeskMouse {
         twoMaxMove = 0;
         twoGesture = false;
         twoMode = TWO_MODE_NONE;
-        scrollDx = 0;
-        scrollDy = 0;
+        selecting = false;
+        selectMoved = false;
+        selectByLongPress = false;
+        selUpdatePosted = false;
+        selAnchorValid = false;
+        chainPress = false;
+        synchronized (scrollLock) {
+            scrollDx = 0;
+            scrollDy = 0;
+        }
         setScrollingFlag(false);
+    }
+
+    /** 拖动选字中：每约一帧刷新一次页面选区（节流，避免每个触摸点都跑一次 JS） */
+    private void scheduleSelectionUpdate() {
+        if (!selUpdatePosted) {
+            selUpdatePosted = true;
+            ui.postDelayed(selUpdateTask, 16);
+        }
+    }
+
+    private void updateSelectionJs() {
+        int w = container.getWidth();
+        int h = container.getHeight();
+        js(String.format(java.util.Locale.US,
+                "window.__qcSelUpdate&&window.__qcSelUpdate(%f,%f,%d,%d);",
+                cx, cy, w, h));
+    }
+
+    /** 进入「按住拖动选字」：起点取当前光标所在的文字位置 */
+    private void beginSelect(boolean byLongPress) {
+        if (!enabled) {
+            return;
+        }
+        selecting = true;
+        selectMoved = false;
+        selectByLongPress = byLongPress;
+        selectDist = 0;
+        chainPress = false;
+        syncHover();
+        int w = container.getWidth();
+        int h = container.getHeight();
+        js(String.format(java.util.Locale.US,
+                "window.__qcSelAnchorAt&&window.__qcSelAnchorAt(%f,%f,%d,%d);",
+                cx, cy, w, h));
+    }
+
+    /** 拖动选字松手：把选区文字写进剪贴板并提示（不再弹确认框） */
+    private void copySelectionNow() {
+        try {
+            web.evaluateJavascript("window.__qcSelText?window.__qcSelText():''", value -> {
+                String txt = unquote(value);
+                if (txt != null && !txt.isEmpty()) {
+                    copy(txt);
+                    android.util.Log.d("QCMouse", "copied selection len=" + txt.length());
+                    host.deskToast("已复制选中文字");
+                } else {
+                    host.deskToast("拖动位置没有选中文字");
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -789,41 +1119,24 @@ public final class DeskMouse {
      * 而合成的触摸事件走的是 WebView 自己的触摸分发，内核当成真手指处理，
      * 聚焦、输入法、下拉框、上传按钮全都正常（v1.0.30 修正"点不进输入框"）。
      *
-     * 双击：选中光标下的一个词，再弹「复制」确认——只有用户点「复制」才真正复制，
-     * 选字/复制不再像以前那样"一点/一拖就选中一片、还容易误复制"。
+     * v1.0.41 新复制手势：单击松开后立刻在页面里记下选区起点（光标处）。
+     * 紧接着 450ms 内再按住拖动 → 选区跟着光标拖动 → 松手直接复制拖动的文字。
+     * 双击不再选词/弹复制确认；长按也不直接弹菜单（长按后拖动=选字复制，长按不拖=右键菜单）。
      */
     private void doTap() {
         long now = SystemClock.uptimeMillis();
-        boolean isDouble = doublePending
-                && (now - lastTapTime) <= DOUBLE_TAP_MS
-                && Math.abs(lastTapX - cx) < 40 * density
-                && Math.abs(lastTapY - cy) < 40 * density;
-        doublePending = false;
-        lastTapTime = now;
-        lastTapX = cx;
-        lastTapY = cy;
-
-        if (isDouble) {
-            // 双击 = 选中光标下的一个词，选完弹「复制」确认，用户点复制才真正复制。
-            // 以前选字/复制太敏感：双击就选一片、拖动又划选、右键菜单里随时能复制，
-            // 现在统一改成「双击选词 + 明确确认」这一条路。
-            syncHover();
-            cursor.showRipple(cx, cy, true);
-            web.evaluateJavascript(
-                    "window.__qcSelectWord?window.__qcSelectWord():''",
-                    value -> {
-                        String word = unquote(value);
-                        if (word != null && !word.isEmpty()) {
-                            showCopyConfirm(word);
-                        }
-                    });
-            maybeShowImeForEditable();
-            return;
-        }
         tapAt(cx, cy);
         cursor.showRipple(cx, cy, false);
-        doublePending = true;
-        ui.postDelayed(() -> doublePending = false, DOUBLE_TAP_MS);
+        // 第一步：单击并松开，记下起点
+        selAnchorValid = true;
+        selAnchorTime = now;
+        chainPress = false;
+        syncHover();
+        int w = container.getWidth();
+        int h = container.getHeight();
+        js(String.format(java.util.Locale.US,
+                "window.__qcSelAnchorAt&&window.__qcSelAnchorAt(%f,%f,%d,%d);",
+                cx, cy, w, h));
         maybeShowImeForEditable();
         maybeHideImeByHardwareKeyboard();
     }
@@ -1037,7 +1350,21 @@ public final class DeskMouse {
         if (v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"")) {
             v = v.substring(1, v.length() - 1);
             v = v.replace("\\\"", "\"").replace("\\\\", "\\")
-                    .replace("\\n", "\n").replace("\\/", "/");
+                    .replace("\\n", "\n").replace("\\r", "\r")
+                    .replace("\\t", "\t").replace("\\/", "/");
+            // evaluateJavascript 偶尔会把中文/符号转成反斜杠 u 开头的 Unicode 转义，这里还原
+            try {
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("\\\\u([0-9a-fA-F]{4})").matcher(v);
+                StringBuffer sb = new StringBuffer();
+                while (m.find()) {
+                    m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(
+                            String.valueOf((char) Integer.parseInt(m.group(1), 16))));
+                }
+                m.appendTail(sb);
+                v = sb.toString();
+            } catch (Throwable ignored) {
+            }
         }
         if (v.equals("null")) {
             return "";
@@ -1134,19 +1461,9 @@ public final class DeskMouse {
         return u;
     }
 
-    /** 双击选词后弹「复制」确认：用户点复制才真正复制，避免误触 */
-    private void showCopyConfirm(final String word) {
-        String preview = word.length() > 24 ? word.substring(0, 24) + "…" : word;
-        QCDialog.actions(activity, "已选中文字", "「" + preview + "」",
-                new String[]{"复制"},
-                index -> {
-                    if (index == 0) {
-                        copy(word);
-                        host.deskToast("已复制");
-                    }
-                },
-                null);
-    }
+    // ============================================================
+    //  双击选词确认已在 v1.0.41 移除：改用「单击松开定起点 → 按住拖动选字 → 松手复制」
+    // ============================================================
 
     private void copy(String s) {
         try {
@@ -1231,6 +1548,12 @@ public final class DeskMouse {
             }
             String t = s.length() > 200 ? s.substring(0, 200) : s;
             android.util.Log.d("QCMouse", t);
+        }
+
+        /** v1.0.41：页面 rAF 滚动循环每帧来取最新双指位移 */
+        @JavascriptInterface
+        public String pullScroll() {
+            return DeskMouse.this.pullScroll();
         }
     }
 

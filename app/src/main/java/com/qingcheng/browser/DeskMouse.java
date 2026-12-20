@@ -34,12 +34,17 @@ import org.json.JSONObject;
  *   单指滑动 —— 光标按比例跟着移动（触控板式相对位移，手指不会被光标的箭头挡住）；
  *               滑动只移动光标，绝不选字（v1.0.30 修正：以前被误判成拖拽划选）；
  *   轻点     —— 光标位置左键单击（派发真实触摸，输入框能聚焦、能弹输入法）；
- *               v1.0.41 起，单击松开还会记下文字选区起点；
- *   按住拖动选字 —— 单击松开后 450ms 内紧跟着再按住拖动（或长按 480ms 后拖动）：
- *               选区从起点跟着光标拉出去，松手直接把拖动选中的文字复制进剪贴板；
- *               双击不再选词弹确认；
- *   长按     —— 不拖动就松手：光标位置右键菜单（打开/复制链接、保存/复制图片、
- *               复制选中的文字、刷新）；
+ *   长按     —— 光标位置右键菜单（打开/复制链接、保存/复制图片、刷新）；
+ *   复制模式（v1.0.42）—— 默认关闭，在「功能菜单」（右上角 ⋮）里手动开启：
+ *               开启后触控板变成「选字复制」工具 ——
+ *               单击松开：在光标处放下选区起点（橙色小圆点 = 可拖动组件），
+ *                        此时不往网页派发点击，免得点到链接/按钮把页面点走；
+ *               再按住拖动：从起点拉出选区，选区跟着光标走；
+ *               松手：把选中的文字复制进剪贴板，起点自动收起（可以接着点下一个起点）；
+ *               长按后拖动同样是选字复制，长按不拖仍是右键菜单；
+ *               双指滑动/捏合照旧滚动、缩放。
+ *               关闭时就是普通触控板：拖动只移光标，不会选字、不会误复制。
+ *               （v1.0.41 的「单击松手定起点 → 450ms 内按住拖动」并入这里，且不再限时）
  *   双指点击 —— 右键单击（撤销内核里那次手势，直接弹右键菜单）；
  *   双指滑动 —— 滚动「光标所在位置」的那一层。做法：双指位移攒在 Java 里，
  *               页面里的 requestAnimationFrame 循环每帧来取走并滚光标下的容器 ——
@@ -75,8 +80,6 @@ public final class DeskMouse {
     private static final long LONG_PRESS_MS = 480;
     // 轻点持续超过这个时间就不当点击了（防止长按后松手又点一下）
     private static final long TAP_MAX_MS = 300;
-    // 一次「轻点」之后，多久之内再次按下才算「单击松开 → 立刻按住拖动」的连续动作
-    private static final long SELECT_CHAIN_MS = 450;
     // 双指按下后位移小于这个距离、时间短于下面这个值，就算「双指点击 = 右键」
     private static final int TWO_TAP_SLOP_DP = 14;
     private static final long TWO_TAP_MAX_MS = 340;
@@ -96,6 +99,7 @@ public final class DeskMouse {
     private final float density;
 
     private boolean enabled;
+    private boolean copyMode;              // 复制模式（功能菜单里开关）：开了拖动才是选字复制
     private boolean externalMouseSeen;     // 见过真实鼠标事件，箭头交给系统画
 
     // 光标位置（容器坐标，左上角为原点；这是箭头尖的位置）
@@ -112,11 +116,11 @@ public final class DeskMouse {
     private boolean webStreaming;          // 触控已整段转给 WebView（双指）
     private long lastHoverAt;
 
-    // 复制手势（v1.0.41）：单击松开记下起点 → 立刻按住拖动选字 → 松手复制。
-    // 旧的「双击选词弹确认」「长按弹菜单里复制所选」都并到这一套里。
-    private boolean selAnchorValid;        // 刚单击过，页面里记了选区起点
-    private long selAnchorTime;
-    private boolean chainPress;            // 本次按下是不是「单击后立刻又按下」（单击→按住拖动的第二步）
+    // 复制模式（v1.0.42）：单击松开在光标处放下选区起点 → 再按住拖动选字 → 松手复制。
+    // 整段逻辑只在 copyMode 为 true 时生效；关闭时就是普通触控板。
+    private boolean selAnchorValid;        // 光标处已经放下选区起点（下一次按住拖动 = 拉选区）
+    private float anchorX, anchorY;        // 起点的位置（容器坐标，画橙色起点标记用）
+    private boolean chainPress;            // 本次按下是不是「单击松开后再次按住」（拉选区的第二步）
     private boolean selecting;             // 正在按住拖动选字
     private boolean selectMoved;           // 本次拖动真的动过（区分长按未拖动 = 右键菜单）
     private boolean selectByLongPress;     // 这次选字是长按触发的（没拖动就弹右键菜单）
@@ -145,9 +149,15 @@ public final class DeskMouse {
         @Override
         public void run() {
             if (enabled && !moved && !webStreaming && !selecting) {
-                // 长按不再直接弹右键菜单：先进入「按住拖动选字」状态。
-                // 接着拖动 → 选字、松手复制；不拖动直接松手 → 仍弹原来的右键菜单。
-                beginSelect(true);
+                if (copyMode) {
+                    // 复制模式：长按进入「按住拖动选字」状态。
+                    // 接着拖动 → 选字、松手复制；不拖动直接松手 → 仍弹原来的右键菜单。
+                    beginSelect(true);
+                } else {
+                    // 普通触控板：长按就是右键菜单（和 v1.0.40 一样，不进入选字）。
+                    rightFired = true;
+                    showRightClickMenu();
+                }
             }
         }
     };
@@ -220,6 +230,33 @@ public final class DeskMouse {
         return enabled;
     }
 
+    /**
+     * 「复制模式」开关（v1.0.42）：由功能菜单（右上角 ⋮）里的「开启/关闭复制模式」调用。
+     *
+     * 关闭（默认）：普通触控板 —— 单击、单指拖光标、长按右键菜单，拖动不选字。
+     * 开启：单击松开放下选区起点（橙色圆点），再按住拖动拉选区，松手复制；
+     *       单击不再往网页派发点击，避免选字时点到链接把页面点走。
+     */
+    public void setCopyMode(boolean on) {
+        if (copyMode == on) {
+            return;
+        }
+        copyMode = on;
+        resetGesture();
+        selAnchorValid = false;
+        if (on) {
+            injectTracker();               // 兜底：保证页面里有选字脚本
+        } else {
+            // 退出复制模式：把页面上残留的选区清掉，恢复普通触控板
+            js("try{var s=window.getSelection();if(s)s.removeAllRanges();}catch(e){}");
+        }
+        cursor.invalidate();
+    }
+
+    public boolean isCopyMode() {
+        return copyMode;
+    }
+
     /** 页面加载完成时调一次：装一个只记录「鼠标最后经过的元素」的小脚本，右键菜单要用 */
     public void onPageFinished() {
         trackerInstalled = false;
@@ -241,6 +278,7 @@ public final class DeskMouse {
         chainPress = false;
         ui.removeCallbacks(longPressTask);
         ui.removeCallbacks(selUpdateTask);
+        cursor.invalidate();
         synchronized (scrollLock) {
             scrollDx = 0;
             scrollDy = 0;
@@ -299,17 +337,18 @@ return {x:cx*kx+ox,y:cy*ky+oy};
 }catch(e){return {x:cx,y:cy};}
 };
 
-/* ============ 选字（v1.0.41 新复制手势） ============ */
+/* ============ 选字（v1.0.42 复制模式用） ============ */
 window.__qcSelAnchor=null;
 window.__qcSelLast='';
 window.__qcSelAnchorAt=function(cx,cy,vw,vh){
 try{
+/* 先清掉旧选区和旧的选中文字：落点没有文字时也不该把上一次的选区留下来 */
+window.__qcSelLast='';
+try{var s0=window.getSelection();if(s0)s0.removeAllRanges();}catch(e){}
 var p=window.__qcCssPoint(cx,cy,vw,vh);
 var r=(document.caretRangeFromPoint)?document.caretRangeFromPoint(p.x,p.y):null;
 if(!r||!r.startContainer){window.__qcSelAnchor=null;return '';}
 window.__qcSelAnchor={n:r.startContainer,o:r.startOffset,x:p.x,y:p.y};
-window.__qcSelLast='';
-try{var s=window.getSelection();if(s)s.removeAllRanges();}catch(e){}
 return '1';
 }catch(e){window.__qcSelAnchor=null;return '';}
 };
@@ -555,20 +594,36 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
         private final Paint arrowFill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint arrowEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ripplePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint anchorFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint anchorRing = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dragLine = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path arrow = new Path();
         private float rippleX, rippleY, rippleR;
         private int rippleAlpha;
 
         CursorView(Context ctx) {
             super(ctx);
+            float dp = ctx.getResources().getDisplayMetrics().density;
             arrowFill.setColor(Color.WHITE);
             arrowFill.setStyle(Paint.Style.FILL);
             arrowEdge.setColor(0xCC202020);
             arrowEdge.setStyle(Paint.Style.STROKE);
-            arrowEdge.setStrokeWidth(1.4f * ctx.getResources().getDisplayMetrics().density);
+            arrowEdge.setStrokeWidth(1.4f * dp);
             ripplePaint.setStyle(Paint.Style.STROKE);
-            ripplePaint.setStrokeWidth(2f * ctx.getResources().getDisplayMetrics().density);
-            buildArrowPath(22f * ctx.getResources().getDisplayMetrics().density);
+            ripplePaint.setStrokeWidth(2f * dp);
+            // 复制模式的选区起点标记：橙色实心小圆点 + 白圈（「可拖动组件」的起点）
+            anchorFill.setStyle(Paint.Style.FILL);
+            anchorFill.setColor(0xFFFF6B4A);
+            anchorRing.setStyle(Paint.Style.STROKE);
+            anchorRing.setStrokeWidth(1.6f * dp);
+            anchorRing.setColor(Color.WHITE);
+            // 拖动选字时起点到光标的一条虚线
+            dragLine.setStyle(Paint.Style.STROKE);
+            dragLine.setStrokeWidth(1.2f * dp);
+            dragLine.setColor(0xB3FF6B4A);
+            dragLine.setPathEffect(new android.graphics.DashPathEffect(
+                    new float[]{6f * dp, 5f * dp}, 0));
+            buildArrowPath(22f * dp);
         }
 
         /** 经典鼠标箭头：尖在 (0,0)，朝右下展开 */
@@ -623,11 +678,24 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
             if (cx < 0 || externalMouseSeen) {
                 return;
             }
+            float dp = DeskMouse.this.density;
+            // 复制模式：光标处放下的选区起点画成一枚橙色小圆点（可拖动组件），
+            // 拖动选字时再从起点拉一条虚线到光标，一眼看出选区是从哪拉到哪。
+            if (copyMode && selAnchorValid) {
+                if (selecting) {
+                    canvas.drawLine(anchorX, anchorY, cx, cy, dragLine);
+                }
+                anchorFill.setShadowLayer(2f * dp, 0, 1f * dp, 0x55000000);
+                canvas.drawCircle(anchorX, anchorY, 5.5f * dp, anchorFill);
+                canvas.drawCircle(anchorX, anchorY, 5.5f * dp, anchorRing);
+            }
             int save = canvas.save();
             canvas.translate(cx, cy);
-            // 先画一圈淡阴影，白色箭头压在深色/浅色页面上都看得清
-            arrowEdge.setShadowLayer(2.5f * getResources().getDisplayMetrics().density,
-                    0, 1, 0x55000000);
+            // 复制模式里箭头换成橙色，和普通模式一眼区分开
+            arrowFill.setColor(copyMode ? 0xFFFFE3DB : Color.WHITE);
+            arrowEdge.setColor(copyMode ? 0xFFE0502E : 0xCC202020);
+            // 先画一圈淡阴影，箭头压在深色/浅色页面上都看得清
+            arrowEdge.setShadowLayer(2.5f * dp, 0, 1, 0x55000000);
             canvas.drawPath(arrow, arrowFill);
             canvas.drawPath(arrow, arrowEdge);
             canvas.restoreToCount(save);
@@ -698,9 +766,10 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 twoMaxMove = 0;
                 twoGesture = false;
                 twoMode = TWO_MODE_NONE;
-                // v1.0.41：单击松开后紧跟着的这一次按下，算「单击 → 立刻按住拖动」的第二步
-                chainPress = selAnchorValid
-                        && (e.getEventTime() - selAnchorTime) <= SELECT_CHAIN_MS;
+                // v1.0.42 复制模式：单击松开在光标处放下起点后，
+                // 接下来这一次按下就是「再次点击按住拖动」的第二步（不再限时，
+                // 起点一直有效，直到拉完一次选区松手、双指操作、或又单击换了起点）。
+                chainPress = copyMode && selAnchorValid;
                 if (!chainPress) {
                     selAnchorValid = false;
                 }
@@ -728,6 +797,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 }
                 selAnchorValid = false;
                 chainPress = false;
+                cursor.invalidate();                 // 起点圆点收起（双指手势取消这次的起点）
                 moved = true;
                 twoGesture = true;
                 twoStartTime = e.getEventTime();
@@ -775,8 +845,8 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                     moved = true;
                     ui.removeCallbacks(longPressTask);   // 手指动了就不算长按
                     if (chainPress && selAnchorValid) {
-                        // v1.0.41：刚单击松开，紧跟着按下并拖动 → 进入「按住拖动选字」。
-                        // 起点是上一步单击时记下的光标位置，拖动时选区跟着光标走。
+                        // 复制模式：刚单击松开放下起点，这次按下并拖动 → 进入「按住拖动选字」。
+                        // 起点是上一步单击时记下的位置，拖动时选区跟着光标走。
                         selecting = true;
                         selectMoved = false;
                         selectByLongPress = false;
@@ -790,7 +860,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 if (selecting) {
                     // 拖动选字：光标照常跟手走，选区从起点一直拉到光标处；松手才复制
                     selectDist += Math.abs(dx) + Math.abs(dy);
-                    if (!selectMoved && selectDist < 4f * density) {
+                    if (selectByLongPress && !selectMoved && selectDist < 4f * density) {
                         return true;                      // 长按时的细微抖动不算拖动，不选字
                     }
                     selectMoved = true;
@@ -826,7 +896,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 ui.removeCallbacks(longPressTask);
                 setScrollingFlag(false);
                 if (selecting) {
-                    // v1.0.41 新复制手势：松手 → 只有「真正拖动过」才复制拖动选中的文字。
+                    // 复制模式：松手 → 只有「真正拖动过」才复制拖动选中的文字。
                     // 长按进入选字但没拖动就松手 → 仍弹原来的右键菜单（打开链接/保存图片等）。
                     selecting = false;
                     selUpdatePosted = false;
@@ -835,8 +905,9 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                     boolean byLongPress = selectByLongPress;
                     selectMoved = false;
                     selectByLongPress = false;
-                    selAnchorValid = false;
+                    selAnchorValid = false;          // 一次拖动结束，起点收起（要再复制就重新点起点）
                     chainPress = false;
+                    cursor.invalidate();             // 把起点圆点、拖动虚线擦掉
                     if (dragged) {
                         updateSelectionJs();          // 用松手时的最终光标位置收尾
                         copySelectionNow();
@@ -880,7 +951,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                     return true;
                 }
                 if (!moved && held <= TAP_MAX_MS) {
-                    doTap();                             // 单击松开：点一下，并记下选区起点
+                    doTap();                             // 单击松开：普通模式点一下；复制模式放下选区起点
                 }
                 return true;
             }
@@ -1053,6 +1124,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
         selUpdatePosted = false;
         selAnchorValid = false;
         chainPress = false;
+        cursor.invalidate();                     // 起点圆点 / 拖动虚线一并擦掉
         synchronized (scrollLock) {
             scrollDx = 0;
             scrollDy = 0;
@@ -1076,7 +1148,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 cx, cy, w, h));
     }
 
-    /** 进入「按住拖动选字」：起点取当前光标所在的文字位置 */
+    /** 进入「按住拖动选字」（复制模式下长按 480ms）：起点取当前光标所在的文字位置 */
     private void beginSelect(boolean byLongPress) {
         if (!enabled) {
             return;
@@ -1087,6 +1159,18 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
         selectDist = 0;
         chainPress = false;
         syncHover();
+        setAnchorAtCursor(true);
+    }
+
+    /**
+     * 在光标处放下选区起点（复制模式的「可拖动组件」起点）。
+     * 页面里记下起点所在的文字位置（__qcSelAnchorAt），界面上画一枚橙色圆点。
+     */
+    private void setAnchorAtCursor(boolean valid) {
+        selAnchorValid = valid;
+        anchorX = cx;
+        anchorY = cy;
+        cursor.invalidate();
         int w = container.getWidth();
         int h = container.getHeight();
         js(String.format(java.util.Locale.US,
@@ -1112,31 +1196,29 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
     }
 
     /**
-     * 轻点：在光标位置派发一次「真实触摸」。
+     * 轻点（单击松开）。
      *
-     * 为什么不用网页脚本合成 click：合成事件是不可信的，浏览器只让它冒泡，
-     * 不会执行默认行为 —— 输入框不聚焦、不弹输入法、select 不下拉、file 不弹选择器。
-     * 而合成的触摸事件走的是 WebView 自己的触摸分发，内核当成真手指处理，
-     * 聚焦、输入法、下拉框、上传按钮全都正常（v1.0.30 修正"点不进输入框"）。
+     * 普通模式（复制模式关闭，默认）：
+     *   在光标位置派发一次「真实触摸」。
+     *   为什么不用网页脚本合成 click：合成事件是不可信的，浏览器只让它冒泡，
+     *   不会执行默认行为 —— 输入框不聚焦、不弹输入法、select 不下拉、file 不弹选择器。
+     *   而合成的触摸事件走的是 WebView 自己的触摸分发，内核当成真手指处理，
+     *   聚焦、输入法、下拉框、上传按钮全都正常（v1.0.30 修正"点不进输入框"）。
      *
-     * v1.0.41 新复制手势：单击松开后立刻在页面里记下选区起点（光标处）。
-     * 紧接着 450ms 内再按住拖动 → 选区跟着光标拖动 → 松手直接复制拖动的文字。
-     * 双击不再选词/弹复制确认；长按也不直接弹菜单（长按后拖动=选字复制，长按不拖=右键菜单）。
+     * 复制模式（v1.0.42，功能菜单里手动开启）：
+     *   单击松手不往网页派发点击（免得点到链接/按钮把页面点走，起点白放了），
+     *   只在光标处放下选区起点（橙色圆点 = 可拖动组件）。
+     *   接下来「再次点击并按住拖动」→ 选区从起点拉到光标 → 松手自动复制。
      */
     private void doTap() {
-        long now = SystemClock.uptimeMillis();
-        tapAt(cx, cy);
         cursor.showRipple(cx, cy, false);
-        // 第一步：单击并松开，记下起点
-        selAnchorValid = true;
-        selAnchorTime = now;
-        chainPress = false;
+        if (copyMode) {
+            setAnchorAtCursor(true);
+            syncHover();
+            return;
+        }
+        tapAt(cx, cy);
         syncHover();
-        int w = container.getWidth();
-        int h = container.getHeight();
-        js(String.format(java.util.Locale.US,
-                "window.__qcSelAnchorAt&&window.__qcSelAnchorAt(%f,%f,%d,%d);",
-                cx, cy, w, h));
         maybeShowImeForEditable();
         maybeHideImeByHardwareKeyboard();
     }
@@ -1462,7 +1544,9 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
     }
 
     // ============================================================
-    //  双击选词确认已在 v1.0.41 移除：改用「单击松开定起点 → 按住拖动选字 → 松手复制」
+    //  选字复制：双击选词已在 v1.0.41 移除；
+    //  v1.0.42 起整套手势收进「复制模式」（功能菜单里开）：
+    //  单击松开定起点（橙色圆点）→ 再按住拖动选字 → 松手复制
     // ============================================================
 
     private void copy(String s) {

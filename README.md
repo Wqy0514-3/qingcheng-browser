@@ -1,14 +1,14 @@
 # 青橙浏览器 · QingCheng Browser
 
 一个基于 Android WebView 的**轻量浏览器**，核心特色是「在手机上真正用电脑版网页」：
-电脑模式下网页按桌面宽度排版并整页铺满屏幕，还带一套触控板式鼠标（光标、单击、双击选词、
+电脑模式下网页按桌面宽度排版并整页铺满屏幕，还带一套触控板式鼠标（光标、单击、复制模式拖动选字、
 长按右键菜单、双指滚动/缩放），外接鼠标键盘也能用。
 
 单 Activity 风格、无广告 SDK、无统计上报，依赖只有 AndroidX 和 ZXing，**可以完全离线构建**。
 
-当前版本：**v1.0.41（versionCode 69）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
+当前版本：**v1.0.42（versionCode 70）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
-[下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [开发商官网](https://www.myqykj.com/) · [许可证 GPL-3.0](LICENSE)
+[下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [许可证 GPL-3.0](LICENSE)
 
 ---
 
@@ -51,8 +51,10 @@
 - **触控板式鼠标**（`DeskMouse.java`，仅电脑模式启用）：
   - 单指滑动移动光标（相对位移，像笔记本触控板）
   - 单击 = 原生点击（能聚焦输入框、弹输入法、下拉 `<select>`）
-  - 双击 = 选中光标下的词/汉字（限 8 字），弹「复制」确认
   - 长按 = 右键菜单（打开链接 / 复制链接 / 保存图片 / 复制图片地址 / 复制选中文字 / 刷新）
+  - **复制模式**（功能菜单里手动开启/关闭，默认关）：开启后光标变橙色；单击松开在光标处
+    放下橙色起点（此时不点网页，点到链接也不会跳走）→ 再按住拖动选字 → 松手自动复制；
+    关闭时拖动只移光标，不会选字、不会误复制
   - 双指滑动 = 滚动**光标所在的最内层容器**（弹窗里滚弹窗）
   - 双指捏合 = 缩放页面；双指点击 = 右键菜单
   - 点击有涟漪反馈，外接鼠标时自动隐藏自绘光标
@@ -93,16 +95,16 @@
 
 支持 **Android 7.0（API 24）及以上**，安装包约 3.0 MB。
 
-1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.0.41.apk`
+1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.0.42.apk`
 2. 点击下载好的文件 → 系统提示「禁止安装未知来源应用」时，点「设置」把**允许安装未知应用**打开，再返回继续
 3. 安装完成，桌面出现「青橙浏览器」图标
 
-> 从 Releases 下载的包 SHA-256 为 `48de2576599851a441d717bcb7485ef1cda2ee3278b569cf3e1c0502010f7281`。
+> 从 Releases 下载的包 SHA-256 为 `8daadb2719b6c034c7bff97908b5f5bb1be376c57f6539350066f89f512a6a26`。
 > 校验方法：`certutil -hashfile 文件名 SHA256`（Windows）或 `sha256sum 文件名`（macOS/Linux）。
 
 ### 微信下载的安装包变成 `.apk.1` 怎么装
 
-用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.0.41.apk.1` —— 微信给后缀偷偷加了个 `.1`，
+用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.0.42.apk.1` —— 微信给后缀偷偷加了个 `.1`，
 目的是防止「点一下就直接安装」。系统按后缀认不出这是安装包，所以点了没反应、或者提示打不开。
 **文件内容完全没坏，青橙浏览器可以直接装它，不需要改名。**
 
@@ -114,7 +116,7 @@
 1. 微信里打开这个文件 → 右上角「···」→ **「用其他应用打开」**
    （有的微信版本是点文件后底部直接出现「其他应用打开」）
 2. 在列表里选 **青橙浏览器**
-3. 青橙会把文件还原成 `qingcheng-browser-v1.0.41.apk` 并复制到自己的缓存，
+3. 青橙会把文件还原成 `qingcheng-browser-v1.0.42.apk` 并复制到自己的缓存，
    然后直接拉起系统安装界面
 4. 第一次会弹「需要授权」——点「去开启」，允许「青橙浏览器」安装未知来源的应用，返回后即开始安装
 
@@ -253,10 +255,9 @@ qingcheng-browser/
 |---|---|---|
 | 📮 邮箱 | **qy@qycn.cc** | 商务合作、授权咨询、无法公开讨论的问题 |
 | 🐛 Issues | [提交 Issue](https://github.com/Wqy0514-3/qingcheng-browser/issues) | 功能建议、Bug 反馈（优先走这里，便于别人检索） |
-| 🌐 官网 | [www.myqykj.com](https://www.myqykj.com/) | 软件定制开发、网站建设、微信小程序、商标注册代理服务介绍 |
-| 📦 备用入口 | [qy69.cn](https://qy69.cn) | 与官网内容一致，主站访问不畅时使用 |
+| 🌐 官网 | [qy69.cn](https://qy69.cn) | 下载最新版本 |
 
-开发者：[蒙阴乾羽网络科技有限公司](https://www.myqykj.com/) · 官网 [www.myqykj.com](https://www.myqykj.com/)
+开发者：蒙阴乾羽网络科技有限公司
 
 > 反馈问题时请附上：手机型号 + Android 版本 + 复现步骤；涉及网页显示错乱，再补一句该网页地址。
 

@@ -41,6 +41,8 @@ public class Prefs {
     private static final String K_BACK_REFRESH = "back_refresh";
     // 是否开启全屏浏览（隐藏浏览页顶部的网址工具条）
     private static final String K_FULLSCREEN = "fullscreen_mode";
+    // 电脑模式下是否开启「复制模式」（在功能菜单里开关，默认关）
+    private static final String K_DESK_COPY = "desk_copy_mode";
     // 是否自动检查新版本（默认开）
     private static final String K_AUTO_UPDATE = "auto_update";
     // 悬浮按钮的横向位置（0=靠左，1=靠右）
@@ -322,6 +324,23 @@ public class Prefs {
 
     public void setFullscreenMode(boolean on) {
         sp.edit().putBoolean(K_FULLSCREEN, on).apply();
+    }
+
+    // ==================== 电脑模式 · 复制模式 ====================
+
+    /**
+     * 电脑模式下是否开启「复制模式」：默认关闭。
+     *
+     * 关闭时触控板就是普通鼠标：单击、单指拖光标、长按右键菜单，拖动不会选字；
+     * 到功能菜单（右上角 ⋮）里手动开启后，触控板变成选字复制工具：
+     * 单击松开在光标处放下起点 → 再按住拖动拉出选区 → 松手把选中的文字复制进剪贴板。
+     */
+    public boolean isDeskCopyMode() {
+        return sp.getBoolean(K_DESK_COPY, false);
+    }
+
+    public void setDeskCopyMode(boolean on) {
+        sp.edit().putBoolean(K_DESK_COPY, on).apply();
     }
 
     // ==================== 版本更新 ====================

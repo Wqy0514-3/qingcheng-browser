@@ -269,6 +269,8 @@ public class BrowserActivity extends AppCompatActivity {
         // setupWebView() 里已经按当前模式设置过一轮，但那时手势层还没挂上，
         // 这里补一次：开的就是电脑模式的话，进来就能看到鼠标箭头
         deskMouse.setEnabled(prefs.isDesktopMode());
+        // 「复制模式」是记在设置里的开关（功能菜单里手动开/关），进来时按上次的状态恢复
+        deskMouse.setCopyMode(prefs.isDeskCopyMode());
 
         // 错误页上的「重新加载」
         findViewById(R.id.btn_retry).setOnClickListener(v -> {
@@ -1693,6 +1695,11 @@ public class BrowserActivity extends AppCompatActivity {
         // 电脑版 / 手机版切换：菜单上直接显示"点了会变成什么"
         pm.getMenu().add(prefs.isDesktopMode() ? "切换到手机版" : "切换到电脑版");
 
+        // v1.0.42：复制模式只在电脑模式下才有（手机模式触摸全归网页，不需要这层手势）
+        if (prefs.isDesktopMode()) {
+            pm.getMenu().add(prefs.isDeskCopyMode() ? "关闭复制模式" : "开启复制模式");
+        }
+
         // 分享网页：把当前网址发给微信好友、QQ 好友等
         pm.getMenu().add("分享网页");
 
@@ -1800,6 +1807,11 @@ public class BrowserActivity extends AppCompatActivity {
         addMenuRow(card, dialog, "返回首页", true, rowH, rowTextSize);
         addMenuRow(card, dialog,
                 prefs.isDesktopMode() ? "切换到手机版" : "切换到电脑版", true, rowH, rowTextSize);
+        // v1.0.42：复制模式只在电脑模式下才有（手机模式触摸全归网页，不需要这层手势）
+        if (prefs.isDesktopMode()) {
+            addMenuRow(card, dialog,
+                    prefs.isDeskCopyMode() ? "关闭复制模式" : "开启复制模式", true, rowH, rowTextSize);
+        }
         addMenuRow(card, dialog, "分享网页", true, rowH, rowTextSize);
         addMenuRow(card, dialog, "设为快捷入口", true, rowH, rowTextSize);
         addMenuRow(card, dialog, "清除本站账号密码", true, rowH, rowTextSize);
@@ -1884,6 +1896,10 @@ public class BrowserActivity extends AppCompatActivity {
             backToHome();
         } else if ("切换到手机版".equals(title) || "切换到电脑版".equals(title)) {
             toggleDesktopMode();
+        } else if ("开启复制模式".equals(title)) {
+            setDeskCopyMode(true);
+        } else if ("关闭复制模式".equals(title)) {
+            setDeskCopyMode(false);
         } else if ("设为快捷入口".equals(title)) {
             addCurrentPageAsQuickEntry();
         } else if ("分享网页".equals(title)) {
@@ -1944,9 +1960,35 @@ public class BrowserActivity extends AppCompatActivity {
     private void toggleDesktopMode() {
         boolean toDesktop = !prefs.isDesktopMode();
         prefs.setDesktopMode(toDesktop);
+        // 切回手机版时顺手把「复制模式」关掉：手机版触摸全归网页，不需要它；
+        // 留在开着的话，下次再切回电脑版一上来就是橙色箭头，容易让人摸不着头脑。
+        if (!toDesktop && prefs.isDeskCopyMode()) {
+            prefs.setDeskCopyMode(false);
+            if (deskMouse != null) {
+                deskMouse.setCopyMode(false);
+            }
+        }
         Toast.makeText(this,
                 toDesktop ? "已切换到电脑版（横屏）" : "已切换到手机版（竖屏）",
                 Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * 开关电脑模式的「复制模式」（v1.0.42，功能菜单里的那两项）。
+     *
+     * 默认关：触控板就是普通鼠标，拖动只移光标，不会选字、不会误复制。
+     * 开启后：光标变橙色；单击松开在光标处放下橙色起点（不再点网页），
+     *        再按住拖动就能拉出选区，松手自动把选中的文字复制进剪贴板。
+     */
+    private void setDeskCopyMode(boolean on) {
+        prefs.setDeskCopyMode(on);
+        if (deskMouse != null) {
+            deskMouse.setCopyMode(on);
+        }
+        Toast.makeText(this,
+                on ? "复制模式已开启：先点一下定起点，再按住拖动选字，松手复制"
+                        : "复制模式已关闭",
+                on ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
     }
 
     /**
@@ -3224,6 +3266,11 @@ public class BrowserActivity extends AppCompatActivity {
         // 用户可能在设置页改了「电脑版浏览」开关，这里回到浏览页时自动生效
         if (prefs != null && prefs.isDesktopMode() != appliedDesktop) {
             reloadForModeChange();
+        }
+
+        // v1.0.42：复制模式开关同步一次（值没变时 setCopyMode 会自己立刻返回）
+        if (deskMouse != null && prefs != null) {
+            deskMouse.setCopyMode(prefs.isDeskCopyMode());
         }
 
         // 悬浮球的显示状态和透明度，可能在设置页改过

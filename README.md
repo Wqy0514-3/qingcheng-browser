@@ -8,7 +8,7 @@
 
 当前版本：**v1.0.42（versionCode 70）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
-[下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [许可证 GPL-3.0](LICENSE)
+[下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [开发商官网](https://www.myqykj.com/) · [许可证 GPL-3.0](LICENSE)
 
 ---
 
@@ -255,9 +255,10 @@ qingcheng-browser/
 |---|---|---|
 | 📮 邮箱 | **qy@qycn.cc** | 商务合作、授权咨询、无法公开讨论的问题 |
 | 🐛 Issues | [提交 Issue](https://github.com/Wqy0514-3/qingcheng-browser/issues) | 功能建议、Bug 反馈（优先走这里，便于别人检索） |
-| 🌐 官网 | [qy69.cn](https://qy69.cn) | 下载最新版本 |
+| 🌐 官网 | [www.myqykj.com](https://www.myqykj.com/) | 软件定制开发、网站建设、微信小程序、商标注册代理服务介绍 |
+| 📦 备用入口 | [qy69.cn](https://qy69.cn) | 与官网内容一致，主站访问不畅时使用 |
 
-开发者：蒙阴乾羽网络科技有限公司
+开发者：[蒙阴乾羽网络科技有限公司](https://www.myqykj.com/) · 官网 [www.myqykj.com](https://www.myqykj.com/)
 
 > 反馈问题时请附上：手机型号 + Android 版本 + 复现步骤；涉及网页显示错乱，再补一句该网页地址。
 

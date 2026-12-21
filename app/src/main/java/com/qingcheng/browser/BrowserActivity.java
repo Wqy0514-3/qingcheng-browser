@@ -39,6 +39,7 @@ import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
+import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -132,6 +133,11 @@ public class BrowserActivity extends AppCompatActivity {
     // 把「选完文件要通知网页」的回调存这里；用户选好（或取消）后调它交回结果。
     private ValueCallback<Uri[]> fileChooserCallback;
     private static final int REQUEST_FILE_CHOOSER = 101;
+
+    // ---------- 网页调用麦克风 / 摄像头（v1.0.43） ----------
+    // 网页里 navigator.mediaDevices.getUserMedia() 的授权流程全在 WebCapturePermission 里，
+    // 这里只持有它，并在 WebChromeClient.onPermissionRequest 里转发一行。
+    private WebCapturePermission capturePermission;
 
     private Prefs prefs;
     private DeskMouse deskMouse;   // 电脑模式的触控板鼠标（手机模式完全不接管触摸）
@@ -271,6 +277,10 @@ public class BrowserActivity extends AppCompatActivity {
         deskMouse.setEnabled(prefs.isDesktopMode());
         // 「复制模式」是记在设置里的开关（功能菜单里手动开/关），进来时按上次的状态恢复
         deskMouse.setCopyMode(prefs.isDeskCopyMode());
+
+        // 网页调用麦克风 / 摄像头的授权管家。
+        // 必须在 onCreate 里建（内部要向页面注册系统权限申请器，晚了会报错）。
+        capturePermission = new WebCapturePermission(this);
 
         // 错误页上的「重新加载」
         findViewById(R.id.btn_retry).setOnClickListener(v -> {
@@ -815,6 +825,21 @@ public class BrowserActivity extends AppCompatActivity {
                 fileChooserCallback = callback;
                 showFileChooserMenu(params);
                 return true;
+            }
+
+            // 网页调用麦克风 / 摄像头（navigator.mediaDevices.getUserMedia）。
+            // WebView 不实现这个回调就等于一律拒绝——网页里的录音、拍视频、
+            // 视频通话以前全都用不了就是这个原因。具体授权流程见 WebCapturePermission。
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                if (capturePermission != null) {
+                    capturePermission.handle(request);
+                } else {
+                    try {
+                        request.deny();
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
         });
 
@@ -3411,6 +3436,11 @@ public class BrowserActivity extends AppCompatActivity {
         }
         // 停掉加载看门狗，避免 Activity 已销毁后还去碰进度条
         loadHandler.removeCallbacksAndMessages(null);
+        // 还挂着的麦克风/摄像头授权请求直接回绝，别让网页内核一直等答复
+        if (capturePermission != null) {
+            capturePermission.cancelPending();
+            capturePermission = null;
+        }
         // 及时销毁 WebView，避免内存泄漏
         if (deskMouse != null) {
             deskMouse.detach();

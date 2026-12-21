@@ -8,8 +8,15 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 允许 App 调起"安装应用"界面（下载完 APK 后安装） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- 扫一扫要用相机 -->
+    <!-- 扫一扫要用相机；网页调用摄像头（拍照、拍视频、视频通话）也用同一个权限 -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!--
+      网页调用麦克风（语音输入、录音、语音/视频通话）要用。
+      v1.0.43 起支持：网页发起请求时先弹青橙自己的确认框，用户点「允许」才会向系统申请这项权限。
+    -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 内核采集麦克风时调整音频通路要用（部分机型缺了会录不到声音） -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!--
       通知（也就是"消息推送"）：安卓 13 起要用户明确同意才能发通知，
       不同意的话下载完成、有新版本这些提醒都发不出去
@@ -48,6 +55,10 @@
     <!-- 手机没有相机也不影响使用其它功能，所以相机不是必需的 -->
     <uses-feature
         android:name="android.hardware.camera"
+        android:required="false" />
+    <!-- 没有麦克风的设备同样能装（只是网页用不了录音） -->
+    <uses-feature
+        android:name="android.hardware.microphone"
         android:required="false" />
 
     <!-- 安卓 11+ 的包可见性声明，不写的话可能找不到安装器 -->

@@ -102,12 +102,10 @@ public final class WebViewWarmer {
             s.setDomStorageEnabled(true);
             s.setDatabaseEnabled(true);
             s.setCacheMode(WebSettings.LOAD_DEFAULT);
-            // 安全浏览：国内访问谷歌的安全网址查询服务基本连不上，
-            // 每次导航都要等一次超时才继续，是"点开网页要愣一下"的常见原因之一，
-            // 这里关掉（关闭后仍保留 WebView 自带的其它安全策略）
+            // 安全浏览：v1.1.0 安全整改后和浏览页保持一致，重新启用
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 try {
-                    s.setSafeBrowsingEnabled(false);
+                    s.setSafeBrowsingEnabled(true);
                 } catch (Throwable ignored) {
                     // 个别定制内核没有这个方法，忽略
                 }

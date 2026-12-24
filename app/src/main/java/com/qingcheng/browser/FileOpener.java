@@ -30,8 +30,7 @@ import java.util.zip.ZipInputStream;
  */
 public class FileOpener {
 
-    /** 临时文件都放在缓存目录里，缓存被清理时系统会自己删掉 */
-    private static final String CACHE_DIR = "opened_files";
+    // 临时文件目录由 LocalAssetServer.filesDir() 统一提供（cache/opened_files）
 
     // ==================== 文件类型判断 ====================
 
@@ -254,8 +253,10 @@ public class FileOpener {
      */
     public static File copyToCache(Context context, Uri uri, String displayName) {
         try {
-            File dir = new File(context.getCacheDir(), CACHE_DIR);
-            if (!dir.exists() && !dir.mkdirs()) {
+            // 和 LocalAssetServer 的 /files/ 映射同一个目录（cache/opened_files）：
+            // 文件只通过虚拟 HTTPS 来源交给 WebView，不再暴露 file:// 路径
+            File dir = LocalAssetServer.filesDir(context);
+            if (dir == null) {
                 return null;
             }
             // 文件名里可能有非法字符，换掉
@@ -399,6 +400,9 @@ public class FileOpener {
             renderer = new PdfRenderer(fd);
 
             int pageCount = renderer.getPageCount();
+            // PDF 页面图片单独放在 cache/qc_pdf 目录里，只通过虚拟 HTTPS 来源 /pdf/ 访问
+            File pdfDir = LocalAssetServer.pdfDirIn(cacheDir);
+            LocalAssetServer.clearDir(pdfDir);
             StringBuilder sb = new StringBuilder();
             sb.append("<!DOCTYPE html><html><head><meta charset=\"utf-8\">")
                     .append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
@@ -421,13 +425,18 @@ public class FileOpener {
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
 
                     // 存成 PNG，HTML 里用 <img> 引用
-                    File img = new File(cacheDir, "pdf_page_" + (i + 1) + ".png");
+                    String pageName = "pdf_page_" + (i + 1) + ".png";
+                    File img = new File(pdfDir, pageName);
                     FileOutputStream fos = new FileOutputStream(img);
                     bitmap.compress(Bitmap.CompressFormat.PNG, 90, fos);
                     fos.close();
                     bitmap.recycle();
 
-                    sb.append("<img src=\"").append(toFileUrl(img)).append("\">");
+                    sb.append("<img src=\"")
+                            .append(LocalAssetServer.BASE)
+                            .append(LocalAssetServer.PATH_PDF)
+                            .append(pageName)
+                            .append("\">");
                 } catch (Exception ignored) {
                     // 某一页渲染失败就跳过，不影响其它页
                 } finally {

@@ -4,6 +4,36 @@
 
 更早的 1.0.1~1.0.3 未做记录。
 
+## v1.1.0 (72)
+安全整改第一版：完成《1.1.0 源码整改方案》的阶段 0（全项目审计与基线）+ 阶段 1（安全整改），
+只修密码、文件和 Cookie 等安全问题；电脑模式、单 WebView、轻量化设计均保持不变。
+本版不包含正式 Release 签名（仍为调试证书）。
+
+- 安全：表单自动填充不再把密码交给网页脚本。移除任意网页都能调用的 `QCForm.get(host)` 接口，
+  改用带来源校验的 WebMessage 通道（`WebViewCompat.addWebMessageListener`）：域名由 Native 端按当前
+  主页面自己校验（不信任网页传入的 host），只处理顶层页面、https / localhost、非无痕；第三方 iframe 读不到密码。
+  加载登录页时先弹「自动填写登录信息？」确认框，用户点「填入」后由 Native 端执行填充，密码不返回给页面 JS；
+  页面跳到其它域名后旧授权立即作废。保存登录信息同样先弹青橙确认框（密码打码显示）
+- 安全：表单密码存储升级为 Android Keystore + AES-256-GCM（每条记录独立随机 IV，新模块 `SecureStorage`）。
+  旧版 XOR + Base64 数据首次读取时自动迁移（迁移失败保留原数据，不清空），老用户无需重新录入；
+  解密失败 / 密钥失效会在表单列表里提示。密码文件 `qc_forms.xml` 已从 Android 自动备份中排除
+  （`res/xml/backup_rules.xml`、`res/xml/data_extraction_rules.xml`）
+- 安全：本地 HTML / 文档预览隔离。`FileActivity` 不再开启 `setAllowUniversalAccessFromFileURLs`、
+  `setAllowFileAccessFromFileURLs` 和文件访问，改用 `WebViewAssetLoader`（新模块 `LocalAssetServer`）
+  放在虚拟 HTTPS 来源 `https://appassets.androidplatform.net` 下加载；导入的 HTML 读不到其它本地文件。
+  浏览页与预览页各自使用独立的安全配置
+- 安全：外部打开只接受 `http://` / `https://`。`file://`、`content://`、`javascript:`、`data:` 不再能通过
+  外部 Intent 直接塞进主浏览器；应用内的 `file://` 走受控的文件预览入口，只允许 `content://` 或缓存目录里的文件
+- 安全：`Previewer` 抓取网页文档时，每一次 30x 重定向都重新解析目标地址：跨域（协议 / 主机 / 端口任一不同）
+  或 https 降级到 http 时剥离 Cookie / Authorization / Referer；最多 5 次跳转，检测循环和非法协议并安全终止
+- 安全：WebView 基础加固。HTTPS 页面不再允许加载 HTTP 混合内容（`MIXED_CONTENT_NEVER_ALLOW`），
+  重新启用 Safe Browsing；SSL 证书错误一律停止加载并在页面里说明原因（去掉「继续访问」）；
+  网页定位权限统一校验来源（只允许 https / localhost）并先弹青橙确认框；下载、文件选择、外部 Intent
+  增加 scheme 校验；`WebViewWarmer` 预热实例同样启用 Safe Browsing
+- 新增 `UrlSafety`（scheme / 来源 / 同源 / 安全来源判断）、`SecureStorage`（Keystore + AES-GCM）、
+  `LocalAssetServer`（虚拟 HTTPS 本地资源）三个小模块
+- 说明：旧版 Android System WebView（< 88，不支持 `addWebMessageListener`）会自动跳过表单功能，浏览不受影响
+
 ## v1.0.43 (71)
 - 修复：网页调用麦克风没反应 —— 以前没有处理网页的「采集授权请求」（WebView 的 onPermissionRequest），
   内核一律按拒绝处理，所以网页里的录音、语音输入、语音/视频通话全部用不了。

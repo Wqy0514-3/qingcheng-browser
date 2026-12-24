@@ -7,7 +7,9 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * 网页文件预览：把要看的文件先抓到 App 缓存里，在青橙内部打开看。
@@ -25,6 +27,9 @@ public final class Previewer {
 
     /** 预览文件最大 60MB：再大就不预抓了，直接走正常下载 */
     private static final long MAX_BYTES = 60L * 1024 * 1024;
+
+    /** 最多跟随多少次重定向：超过就放弃预览，退回普通下载 */
+    private static final int MAX_REDIRECTS = 5;
 
     /** 缓存目录名（每次预览前清空，不留垃圾） */
     private static final String DIR = "preview";
@@ -78,13 +83,37 @@ public final class Previewer {
      *   3. 自己处理 30x 跳转：setInstanceFollowRedirects 不管跨协议（http→https）的跳转；
      *   4. 超过 MAX_BYTES 就放弃，返回 null 让调用方退回正常下载。
      *
+     * v1.1.0 安全整改（Cookie 跨域泄露）：
+     *   - 每次跳转都重新解析目标地址，只允许 http / https，非法地址直接终止；
+     *   - 比较跳转前后的「协议 + 主机 + 端口」，只有同源时才继续带原请求的
+     *     Cookie / Authorization / Referer；
+     *   - 跳到别的网站（跨域）一律剥离这些敏感请求头；
+     *   - https 降级到 http 时同样绝不携带敏感信息；
+     *   - 限制重定向次数（MAX_REDIRECTS），并记录走过地址，发现循环立刻终止。
+     *
      * @return 抓下来的本地文件；失败返回 null（调用方应退回普通下载）
      */
     public static File fetch(Context ctx, String url, String name, String ua,
                              String cookie, String referer) {
+        return fetch(ctx, url, name, ua, cookie, referer, null);
+    }
+
+    /**
+     * 带 Authorization 的版本。调用方目前没有传 Authorization，
+     * 但策略同样生效：只有同源跳转、且没有发生 https→http 降级时才会携带。
+     */
+    public static File fetch(Context ctx, String url, String name, String ua,
+                             String cookie, String referer, String authorization) {
         if (ctx == null || url == null) {
             return null;
         }
+        // 起始地址必须是合法的 http / https，否则连请求都不发
+        String startOrigin = UrlSafety.originOf(url);
+        if (startOrigin == null) {
+            return null;
+        }
+        boolean startHttps = UrlSafety.isHttps(url);
+
         File dir = new File(ctx.getCacheDir(), DIR);
         if (dir.isDirectory()) {
             File[] olds = dir.listFiles();
@@ -104,8 +133,32 @@ public final class Previewer {
         HttpURLConnection conn = null;
         try {
             String current = url;
-            for (int hop = 0; hop < 6; hop++) {
-                URL u = new URL(current);
+            // 走过的地址：发现重复就是循环跳转，立刻停
+            Set<String> visited = new HashSet<>();
+            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                if (!visited.add(current)) {
+                    return null;                     // 循环跳转
+                }
+                URL u;
+                try {
+                    u = new URL(current);
+                } catch (Exception e) {
+                    return null;                     // 异常 URL
+                }
+                String proto = u.getProtocol() == null
+                        ? "" : u.getProtocol().toLowerCase(Locale.ROOT);
+                if (!"http".equals(proto) && !"https".equals(proto)) {
+                    return null;                     // 只允许 http / https
+                }
+                String curOrigin = UrlSafety.originOf(current);
+                if (curOrigin == null) {
+                    return null;                     // 解析不出主机名 / 端口异常
+                }
+                // 只有和起始地址同源、并且没有从 https 降级到 http，才允许带敏感请求头
+                boolean sameOrigin = curOrigin.equals(startOrigin);
+                boolean downgraded = startHttps && !UrlSafety.isHttps(current);
+                boolean sendSensitive = sameOrigin && !downgraded;
+
                 conn = (HttpURLConnection) u.openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(15000);
@@ -115,10 +168,14 @@ public final class Previewer {
                 if (ua != null && !ua.isEmpty()) {
                     conn.setRequestProperty("User-Agent", ua);
                 }
-                if (cookie != null && !cookie.isEmpty()) {
+                // 敏感请求头：跨域跳转 / https 降级后一律不带
+                if (sendSensitive && cookie != null && !cookie.isEmpty()) {
                     conn.setRequestProperty("Cookie", cookie);
                 }
-                if (referer != null && referer.startsWith("http")) {
+                if (sendSensitive && authorization != null && !authorization.isEmpty()) {
+                    conn.setRequestProperty("Authorization", authorization);
+                }
+                if (sendSensitive && referer != null && UrlSafety.isHttpOrHttps(referer)) {
                     conn.setRequestProperty("Referer", referer);
                 }
 
@@ -127,10 +184,23 @@ public final class Previewer {
                     String location = conn.getHeaderField("Location");
                     conn.disconnect();
                     conn = null;
-                    if (location == null || location.isEmpty()) {
+                    if (location == null || location.trim().isEmpty()) {
                         return null;
                     }
-                    current = new URL(u, location).toString();
+                    String next;
+                    try {
+                        // 相对地址按当前地址解析成绝对地址
+                        next = new URL(u, location.trim()).toString();
+                    } catch (Exception e) {
+                        return null;
+                    }
+                    if (UrlSafety.originOf(next) == null) {
+                        return null;                 // 跳到了非法地址 / 非 http(s) 协议
+                    }
+                    if (hop >= MAX_REDIRECTS) {
+                        return null;                 // 重定向次数超限
+                    }
+                    current = next;
                     continue;
                 }
                 if (code < 200 || code >= 300) {

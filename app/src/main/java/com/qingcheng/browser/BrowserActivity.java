@@ -1,5 +1,6 @@
 package com.qingcheng.browser;
 
+import android.Manifest;
 import android.app.Dialog;
 import android.app.DownloadManager;
 import android.content.BroadcastReceiver;
@@ -9,6 +10,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -36,6 +38,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.util.Base64;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
@@ -57,7 +60,9 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
@@ -185,8 +190,6 @@ public class BrowserActivity extends AppCompatActivity {
     // 进度条上一次真正 setProgress 的值：内核会以很小的间隔连续回调，
     // 每次都重绘会让页面刚出现时掉帧，这里合并一下
     private int shownProgress = -1;
-    // SSL 证书问题只问用户一次，后续子资源的同类错误直接取消，避免连环弹窗
-    private boolean sslPromptShown = false;
     // 当前实际生效的是不是电脑版（用来和设置里的开关对比）
     private boolean appliedDesktop = false;
     // 是否需要在页面加载完后把缓存模式改回正常
@@ -297,16 +300,29 @@ public class BrowserActivity extends AppCompatActivity {
 
         // 加载传进来的网址
         String url = getIntent().getStringExtra(EXTRA_URL);
-        if (url == null || url.trim().isEmpty()) {
+        boolean fromExtra = url != null && !url.trim().isEmpty();
+        if (!fromExtra) {
             // 被系统当成默认浏览器唤起时，网址是放在 Intent 的 data 里的
             // （比如别的 App 点了一个网页链接）
             Uri data = getIntent().getData();
-            if (data != null) {
+            // v1.1.0 安全整改：外部 Intent 传入的 data 只允许 http / https；
+            // file/content 已由 forwardToFileIfNeeded 转走，
+            // javascript:、data:、intent: 等其它协议一律不当作普通网页加载
+            if (data != null && UrlSafety.isHttpOrHttps(data.toString())) {
                 url = data.toString();
+            } else {
+                url = null;
             }
         }
         if (url == null || url.trim().isEmpty()) {
-            Toast.makeText(this, "网址为空", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "只能打开 http / https 网页", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+        url = url.trim();
+        // EXTRA_URL 也可能被外部应用伪造，同样只接受 http / https
+        if (!UrlSafety.isHttpOrHttps(url)) {
+            Toast.makeText(this, "只能打开 http / https 网页", Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
@@ -351,13 +367,26 @@ public class BrowserActivity extends AppCompatActivity {
         }
 
         String url = intent.getStringExtra(EXTRA_URL);
-        if (url == null || url.trim().isEmpty()) {
+        boolean fromExtra = url != null && !url.trim().isEmpty();
+        if (!fromExtra) {
             Uri data = intent.getData();
-            if (data != null) {
+            // v1.1.0：外部 Intent 的 data 只允许 http/https 作为网页打开；
+            // file/content 已经由 forwardToFileIfNeeded 转给文件查看页，
+            // javascript:、data:、intent: 等其它协议一律不当成网页地址
+            if (data != null && UrlSafety.isHttpOrHttps(data.toString())) {
                 url = data.toString();
+            } else {
+                url = null;
             }
         }
         if (url == null || url.trim().isEmpty()) {
+            Toast.makeText(this, "只能打开 http / https 网页", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        url = url.trim();
+        // EXTRA_URL 虽然是 App 内部用的，也可能被外部伪造，同样只认 http/https
+        if (!UrlSafety.isHttpOrHttps(url)) {
+            Toast.makeText(this, "只能打开 http / https 网页", Toast.LENGTH_SHORT).show();
             return;
         }
 
@@ -533,27 +562,27 @@ public class BrowserActivity extends AppCompatActivity {
         s.setDatabaseEnabled(true);            // 部分老网站需要
         s.setSupportZoom(true);                // 允许双指缩放
         s.setBuiltInZoomControls(true);        // 用网页自带的缩放控件
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        // v1.1.0 安全整改：HTTPS 页面默认禁止加载 HTTP 混合内容（脚本/图片/样式都不放行）
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         // 很多网站的"登录""客服""打开 App"按钮是 window.open 出来的，
         // 不打开这个开关点了就没反应
         s.setJavaScriptCanOpenWindowsAutomatically(true);
-        // 安全浏览（把每个网址送去谷歌的服务器查一遍）：
-        // 国内基本连不上那台服务器，每次导航都要等一次超时才继续，
-        // 「点开网页先愣几秒」多半就是它。关掉后加载明显更干脆。
+        // 安全浏览：v1.1.0 起重新启用（旧版为了加载速度关掉了它）
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                s.setSafeBrowsingEnabled(false);
+                s.setSafeBrowsingEnabled(true);
             } catch (Throwable ignored) {
                 // 个别定制内核没有这个方法，忽略即可
             }
         }
-        // 安卓 11 起默认禁止访问 file:// 协议，
-        // 不打开这个开关的话，本地图片、PDF 渲染出来的页面全是空白
-        s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
-        s.setAllowFileAccessFromFileURLs(true);
-        s.setAllowUniversalAccessFromFileURLs(true);
+        // v1.1.0 安全整改：浏览页只加载网络网页，关闭 file:// 与 content:// 访问，
+        // 网页里的脚本不能借浏览页读本地文件 / 内容提供器；
+        // 本地文件统一由 FileActivity 通过虚拟 HTTPS 来源加载（见 LocalAssetServer）
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
         applyDisplayMode();                    // 电脑版/手机版的显示方式
         installDesktopFingerprint();           // 电脑模式的「桌面身份」伪装（文档开始脚本）
 
@@ -594,13 +623,22 @@ public class BrowserActivity extends AppCompatActivity {
                 String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
 
                 // 页面自己产生的这些地址：http/https 当然要 WebView 自己加载，
-                // about:/blob:/data:/javascript: 也不能拦截——拦了轻则点了没反应，
+                // about:/blob:/javascript: 也不能拦截——拦了轻则点了没反应，
                 // 重则整页跳走变空白
                 if (scheme.isEmpty() || scheme.equals("http") || scheme.equals("https")
                         || scheme.equals("about") || scheme.equals("blob")
-                        || scheme.equals("data") || scheme.equals("javascript")
-                        || scheme.equals("file") || scheme.equals("content")) {
+                        || scheme.equals("javascript")) {
                     return false;   // 返回 false 表示"就在 WebView 里继续处理"
+                }
+                // data: 只允许子资源/子框架用；顶层页面直接跳 data: 会变成没有真实
+                // 域名、地址栏还显示旧网址的"假页面"，一律拦掉
+                if (scheme.equals("data")) {
+                    return request.isForMainFrame();
+                }
+                // v1.1.0 安全整改：网页不允许跳转到 file:// 或 content://，
+                // 防止恶意页面读取 App 能访问的本地文件 / 内容提供器
+                if (scheme.equals("file") || scheme.equals("content")) {
+                    return true;
                 }
 
                 // intent:// 是国内 App 最常见的唤端协议（淘宝、闲鱼、B 站、知乎都在用）。
@@ -627,6 +665,10 @@ public class BrowserActivity extends AppCompatActivity {
                 lastUrl = url;
                 errorPanel.setVisibility(View.GONE);    // 开始加载就把错误页收起来
                 beginLoadWatch();                        // 开始计时，防止永远卡在某个进度
+                // v1.1.0：顶层页面开始加载 → 上一页的自动填写授权立即作废（跨域跳转后旧授权失效）
+                if (formFill != null) {
+                    formFill.onPageStarted(url);
+                }
                 // 新页面里还没有「记录鼠标位置」的脚本，重新装一次
                 if (deskMouse != null) {
                     deskMouse.onPageStarted();
@@ -707,41 +749,18 @@ public class BrowserActivity extends AppCompatActivity {
             /**
              * 网站证书有问题（过期、域名不匹配、自签名、系统时间不对……）。
              *
-             * 这是「网页打不开、进度条卡在 30% 左右」最常见的原因之一：
-             * WebView 默认遇到证书错误会直接取消加载，而且 **不会** 回调
-             * onReceivedError —— 页面就停在一片白屏上，用户完全不知道发生了什么。
-             *
-             * 现在的做法：停下来，把原因说清楚，让用户自己决定要不要继续访问
-             * （和电脑浏览器的「高级 → 继续前往」一致）。默认不信任，绝不静默放行。
+             * v1.1.0 安全整改：证书错误一律终止加载，不再提供「继续访问」。
+             * 跳过证书校验等于把页面暴露给中间人窃听/篡改，浏览器不能开这个口子。
+             * 同时把原因写清楚，免得用户只看到一片白屏不知道发生了什么。
              */
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 endLoadWatch();
-                if (sslPromptShown) {
-                    // 同一个页面后续的子资源证书错误：直接取消，不再连环弹窗
+                try {
                     handler.cancel();
-                    return;
+                } catch (Throwable ignored) {
                 }
-                sslPromptShown = true;
-                final SslErrorHandler h = handler;
-                QCDialog.confirm(BrowserActivity.this, "网站证书有问题",
-                        describeSslError(error)
-                                + "\n\n继续访问有被窃听或篡改的风险。只有你确定这个网站可信时才继续。",
-                        "继续访问", "返回",
-                        () -> {
-                            try {
-                                h.proceed();
-                                beginLoadWatch();
-                            } catch (Exception ignored) {
-                            }
-                        },
-                        () -> {
-                            try {
-                                h.cancel();
-                            } catch (Exception ignored) {
-                            }
-                            showError("网站的安全证书不受信任，已停止加载");
-                        });
+                showError("网站证书有问题，已停止加载：" + describeSslError(error));
             }
 
             @Override
@@ -841,11 +860,124 @@ public class BrowserActivity extends AppCompatActivity {
                     }
                 }
             }
+
+            // 网页请求定位（navigator.geolocation）：v1.1.0 统一做来源校验 + 用户授权。
+            // 不实现这个回调网页会一直等不到答复，这里明确接起来：
+            // 只信任 https / 本机来源，并且必须用户点「允许」才放行。
+            @Override
+            public void onGeolocationPermissionsShowPrompt(String origin,
+                                                           GeolocationPermissions.Callback callback) {
+                requestGeolocation(origin, callback);
+            }
         });
 
         // ---------------- 下载 ----------------
         webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) ->
                 startDownload(url, userAgent, contentDisposition, mimeType));
+    }
+
+    // ============================================================
+    //  网页定位授权（v1.1.0）
+    // ============================================================
+
+    /** 等系统定位权限结果的那一条网页请求（同一时间只保留一条） */
+    private GeolocationPermissions.Callback pendingGeoCallback;
+    private String pendingGeoOrigin;
+    private static final int REQUEST_GEO_LOCATION = 102;
+
+    /** 网页要定位：先校验来源，再问用户，最后才问系统要定位权限 */
+    private void requestGeolocation(final String origin, final GeolocationPermissions.Callback callback) {
+        if (origin == null || callback == null) {
+            return;
+        }
+        boolean secure = false;
+        try {
+            secure = UrlSafety.isSecureOrigin(Uri.parse(origin));
+        } catch (Throwable ignored) {
+        }
+        if (!secure) {
+            // 非 https（也不是本机）的来源：直接拒绝，连弹窗都不弹
+            try {
+                callback.invoke(origin, false, false);
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
+        QCDialog.confirm(this, "网站想获取你的位置",
+                origin + " 想获取你的当前位置。\n只有你点「允许」才会授权。",
+                "允许", "拒绝",
+                () -> grantGeolocation(origin, callback),
+                () -> {
+                    try {
+                        callback.invoke(origin, false, false);
+                    } catch (Throwable ignored) {
+                    }
+                });
+    }
+
+    private void grantGeolocation(final String origin, final GeolocationPermissions.Callback callback) {
+        boolean granted = ContextCompat.checkSelfPermission(this,
+                Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(this,
+                Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        if (granted) {
+            try {
+                callback.invoke(origin, true, false);
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
+        // 还没拿到系统定位权限：先把这次网页请求记下来，再向系统申请
+        try {
+            if (pendingGeoCallback != null) {
+                pendingGeoCallback.invoke(pendingGeoOrigin, false, false);
+            }
+        } catch (Throwable ignored) {
+        }
+        pendingGeoCallback = callback;
+        pendingGeoOrigin = origin;
+        try {
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION},
+                    REQUEST_GEO_LOCATION);
+        } catch (Throwable t) {
+            pendingGeoCallback = null;
+            pendingGeoOrigin = null;
+            try {
+                callback.invoke(origin, false, false);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_GEO_LOCATION) {
+            return;
+        }
+        GeolocationPermissions.Callback cb = pendingGeoCallback;
+        String origin = pendingGeoOrigin;
+        pendingGeoCallback = null;
+        pendingGeoOrigin = null;
+        if (cb == null || origin == null) {
+            return;
+        }
+        boolean granted = false;
+        if (grantResults != null) {
+            for (int r : grantResults) {
+                if (r == PackageManager.PERMISSION_GRANTED) {
+                    granted = true;
+                    break;
+                }
+            }
+        }
+        try {
+            cb.invoke(origin, granted, false);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -862,6 +994,12 @@ public class BrowserActivity extends AppCompatActivity {
         Intent target = null;
         try {
             target = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
+            // v1.1.0 安全整改：按 Chrome 的做法收紧 intent:// 的解析结果——
+            // 只允许系统按「浏览器可唤起」的规则去匹配外部 App（不需要也不允许指定组件），
+            // 防止网页通过 intent:// 精确拉起某个页面、塞任意参数
+            target.addCategory(Intent.CATEGORY_BROWSABLE);
+            target.setComponent(null);
+            target.setSelector(null);
             target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(target);
             return;
@@ -873,8 +1011,9 @@ public class BrowserActivity extends AppCompatActivity {
                 target = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
             }
             String fallback = target.getStringExtra("browser_fallback_url");
-            if (fallback != null && !fallback.trim().isEmpty()) {
-                webView.loadUrl(fallback);
+            // 兜底地址也只允许 http / https，防止借兜底跳去 file:// / javascript: 等
+            if (fallback != null && UrlSafety.isHttpOrHttps(fallback.trim())) {
+                webView.loadUrl(fallback.trim());
             }
         } catch (Exception ignored) {
             // 兜底地址也没有，就什么也不做
@@ -2087,7 +2226,6 @@ public class BrowserActivity extends AppCompatActivity {
         lastProgress = 0;
         shownProgress = -1;
         loadStartedAt = SystemClock.uptimeMillis();
-        sslPromptShown = false;
         progress.setIndeterminate(false);
         progress.setProgress(0);
         progress.setVisibility(View.VISIBLE);
@@ -2270,6 +2408,11 @@ public class BrowserActivity extends AppCompatActivity {
             saveSpecialLink(url, takeLinkName(url));
             return;
         }
+        // v1.1.0 安全整改：交给系统下载器的地址只允许 http / https，
+        // file://、content://、javascript: 等其它协议一律不处理
+        if (!UrlSafety.isHttpOrHttps(url)) {
+            return;
+        }
 
         // 网页 <a download="名字"> 给的文件名（取出来就从表里删了，所以只取一次）
         String linkName = takeLinkName(url);
@@ -2395,13 +2538,16 @@ public class BrowserActivity extends AppCompatActivity {
         }
         if (src.startsWith("blob:") || src.startsWith("data:")) {
             saveSpecialLink(src, null);
-        } else {
+        } else if (UrlSafety.isHttpOrHttps(src)) {
             // 普通 http(s) 图片：交给系统下载器，走原来的下载流程
             PendingJob job = new PendingJob();
             job.url = src;
             job.mime = "image/png";   // 只在文件名没有后缀时用来猜名字
             job.name = availableName(parseFileName(null, null, src, "image/png"));
             enqueue(job);
+        } else {
+            // file:// / content:// 等本地地址不允许通过下载器保存（v1.1.0）
+            uiToast("这张图片的地址不支持保存");
         }
         return true;
     }
@@ -2419,12 +2565,14 @@ public class BrowserActivity extends AppCompatActivity {
         }
         if (src.startsWith("blob:") || src.startsWith("data:")) {
             saveSpecialLink(src, null);
-        } else {
+        } else if (UrlSafety.isHttpOrHttps(src)) {
             PendingJob job = new PendingJob();
             job.url = src;
             job.mime = "image/png";
             job.name = availableName(parseFileName(null, null, src, "image/png"));
             enqueue(job);
+        } else {
+            uiToast("这张图片的地址不支持保存");
         }
     }
 
@@ -3440,6 +3588,20 @@ public class BrowserActivity extends AppCompatActivity {
         if (capturePermission != null) {
             capturePermission.cancelPending();
             capturePermission = null;
+        }
+        // 还挂着的网页定位请求也回绝掉，避免回调泄漏
+        if (pendingGeoCallback != null) {
+            try {
+                pendingGeoCallback.invoke(pendingGeoOrigin, false, false);
+            } catch (Throwable ignored) {
+            }
+            pendingGeoCallback = null;
+            pendingGeoOrigin = null;
+        }
+        // 移除表单自动填写用的 WebMessage 监听（v1.1.0）
+        if (formFill != null) {
+            formFill.detach();
+            formFill = null;
         }
         // 及时销毁 WebView，避免内存泄漏
         if (deskMouse != null) {

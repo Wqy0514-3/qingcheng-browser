@@ -14,8 +14,11 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -29,6 +32,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONArray;
 
@@ -63,6 +67,7 @@ public class FileActivity extends AppCompatActivity {
     public static final String EXTRA_DISPLAY_NAME = "qc_display_name";
 
     private WebView webView;
+    private WebViewAssetLoader assetLoader;   // 本地可信资源：虚拟 HTTPS 来源（v1.1.0）
     private DeskMouse deskMouse;   // 电脑版 HTML 的触控板鼠标（手机版不接管触摸）
     private ProgressBar progress;
     private TextView tvFileName;
@@ -222,6 +227,14 @@ public class FileActivity extends AppCompatActivity {
             finish();
             return;
         }
+        // v1.1.0 安全整改：外部 App / 外部 Intent 传进来的地址先做白名单校验，
+        // 只接受系统授权的内容地址（content://）或 App 自己缓存目录里的文件（file://），
+        // 不允许借文件查看页读取任意本地敏感文件。
+        if (!isAcceptableFileUri(fileUri)) {
+            Toast.makeText(this, "不支持的文件地址", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
         // 从网页预览进来的：文件名用网页给的（file:// 地址问不出中文名），
         // 「保存」按钮变成「下载」（点它才真的存进下载管理）
         fromPreview = getIntent().getBooleanExtra(EXTRA_PREVIEW, false);
@@ -270,6 +283,13 @@ public class FileActivity extends AppCompatActivity {
         // 现在和浏览页一样，先摘离窗口再销毁。
         if (webView != null) {
             try {
+                // 去掉 docx 桥，防止残留的 JS 接口被后续页面利用
+                try {
+                    webView.removeJavascriptInterface("QCDoc");
+                } catch (Throwable ignored) {
+                }
+                docxBridge = null;
+                assetLoader = null;
                 ViewGroup parent = (ViewGroup) webView.getParent();
                 if (parent != null) {
                     parent.removeView(webView);
@@ -306,14 +326,27 @@ public class FileActivity extends AppCompatActivity {
         }
     }
 
-    /** 配置 WebView：这里主要用来显示本地文件 */
+    /** 配置 WebView：本地内容统一通过虚拟 HTTPS 来源加载，不再开放 file:// / content:// 访问 */
     private void setupWebView() {
+        assetLoader = LocalAssetServer.build(this);
         WebSettings s = webView.getSettings();
-        s.setJavaScriptEnabled(true);       // 文本编辑要用到脚本，所以开着（页面是青橙自己生成的，安全）
-        s.setAllowFileAccess(true);         // 安卓 11 起默认是关的，不开就打不开本地文件
-        s.setAllowContentAccess(true);
-        s.setAllowFileAccessFromFileURLs(true);
-        s.setAllowUniversalAccessFromFileURLs(true);
+        s.setJavaScriptEnabled(true);       // 文本编辑、HTML 预览要用到脚本；页面已隔离在虚拟来源里
+        // v1.1.0 安全整改：
+        //   - 去掉 setAllowFileAccessFromFileURLs / setAllowUniversalAccessFromFileURLs；
+        //   - 连 file:// 和 content:// 访问本身都关掉：页面只认 https://appassets.androidplatform.net；
+        //   - 导入的恶意 HTML 读不到任何本地文件，只能用 WebResourceResponse 拿白名单目录里的资源。
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                s.setSafeBrowsingEnabled(true);
+            } catch (Throwable ignored) {
+                // 个别定制内核没有这个方法，忽略即可
+            }
+        }
         // 双指缩放：supportZoom 不显式打开（默认是 false），
         // 后面的 zoomControls 设了也不会生效——之前"电脑版不能缩放"就是缺这一行
         s.setSupportZoom(true);
@@ -322,8 +355,49 @@ public class FileActivity extends AppCompatActivity {
 
         // 电脑版的整页缩放要等页面加载完、知道真实宽度了才能算，
         // 所以挂一个最简的客户端，只在加载完成时做一次适配
-        // （不覆盖其它回调，页面里的链接行为和以前一样）
-        webView.setWebViewClient(new android.webkit.WebViewClient() {
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                // 虚拟 HTTPS 来源的请求由 WebViewAssetLoader 从白名单目录读文件返回；
+                // 其它地址返回 null，交给内核按正常网络请求处理
+                try {
+                    WebResourceResponse local = assetLoader == null
+                            ? null : assetLoader.shouldInterceptRequest(request.getUrl());
+                    if (local != null) {
+                        return local;
+                    }
+                } catch (Throwable ignored) {
+                }
+                return null;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                String scheme = UrlSafety.schemeOf(uri.toString());
+                // 自己的虚拟资源（HTML 里的相对链接等）：留在当前页加载
+                if (LocalAssetServer.HOST.equalsIgnoreCase(uri.getHost())) {
+                    return false;
+                }
+                // 本地文件里的外部链接：交给浏览页打开（普通网页界面），
+                // 文件预览不充当浏览器，也不允许从预览页跳去本地文件 / content / intent
+                if ("http".equals(scheme) || "https".equals(scheme)) {
+                    try {
+                        startActivity(new Intent(FileActivity.this, BrowserActivity.class)
+                                .putExtra(BrowserActivity.EXTRA_URL, uri.toString()));
+                    } catch (Exception ignored) {
+                    }
+                    return true;
+                }
+                // 页面内部脚本用到的小协议不拦（不影响正常 HTML）
+                if ("about".equals(scheme) || "javascript".equals(scheme)
+                        || "blob".equals(scheme)) {
+                    return false;
+                }
+                // file:// / content:// / data:// / intent:// 等一律拦截
+                return true;
+            }
+
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
@@ -344,6 +418,82 @@ public class FileActivity extends AppCompatActivity {
                 }
             }
         });
+    }
+
+    /**
+     * 外部传进来的文件地址是否允许打开（v1.1.0 安全整改）。
+     *
+     *   content:// —— 系统 / 其它 App 通过 Intent 临时授权的文件，允许；
+     *   file://    —— 只允许 App 自己缓存目录里的文件（内部预览、缓存副本）。
+     *                 其它路径（/sdcard、/data/data/... 等）一律拒绝，
+     *                 防止外部应用借青橙的阅读能力偷读本地敏感文件；
+     *   其它协议   —— 一律拒绝。
+     */
+    private boolean isAcceptableFileUri(Uri uri) {
+        if (uri == null) {
+            return false;
+        }
+        String scheme = UrlSafety.schemeOf(uri.toString());
+        if ("content".equals(scheme)) {
+            return true;
+        }
+        if (!"file".equals(scheme)) {
+            return false;
+        }
+        String path = uri.getPath();
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        try {
+            String cache = getCacheDir().getCanonicalPath();
+            String prefix = cache.endsWith(File.separator) ? cache : cache + File.separator;
+            String p = new File(path).getCanonicalPath();
+            return p.startsWith(prefix);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * 把导入的 HTML 复制到隔离目录 cache/qc_html（每次先清空，只留当前这一份）。
+     * 之后页面只通过虚拟 HTTPS 来源 /html/ 访问它；它和 cache 里其它文件互不可见。
+     *
+     * @return 复制成功返回 true；失败返回 false（调用方降级为纯文本显示）
+     */
+    private boolean prepareHtmlPreview(File copy) {
+        if (copy == null || !copy.isFile()) {
+            return false;
+        }
+        FileInputStream in = null;
+        FileOutputStream out = null;
+        try {
+            File dir = LocalAssetServer.htmlDir(this);
+            LocalAssetServer.clearDir(dir);
+            File target = new File(dir, copy.getName());
+            if (!target.getCanonicalPath().startsWith(dir.getCanonicalPath() + File.separator)) {
+                return false;
+            }
+            in = new FileInputStream(copy);
+            out = new FileOutputStream(target);
+            byte[] buf = new byte[16 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            try {
+                if (in != null) in.close();
+            } catch (Exception ignored) {
+            }
+            try {
+                if (out != null) out.close();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     /**
@@ -467,11 +617,17 @@ public class FileActivity extends AppCompatActivity {
             // 图片：WebView 可以直接显示，保存时进相册
             if (FileOpener.isImage(mime, ext) && copy != null) {
                 final File img = copy;
+                // v1.1.0：图片副本通过虚拟 HTTPS 来源（/files/）加载，不再用 file:// 地址
+                final String imgUrl = LocalAssetServer.urlFor(LocalAssetServer.PATH_FILES,
+                        LocalAssetServer.filesDir(this), img);
                 runOnUiThread(() -> {
                     progress.setVisibility(View.GONE);
+                    if (imgUrl == null) {
+                        openWithOtherApp();
+                        return;
+                    }
                     isImageFile = true;
-                    // 用 Uri 生成地址，中文文件名才不会加载失败
-                    webView.loadUrl(FileOpener.toFileUrl(img));
+                    webView.loadUrl(imgUrl);
                 });
                 return;
             }
@@ -484,7 +640,7 @@ public class FileActivity extends AppCompatActivity {
                     progress.setVisibility(View.GONE);
                     if (html != null) {
                         FileOpener.showHtml(webView, html,
-                                FileOpener.toFileUrlOfDir(getCacheDir()));
+                                LocalAssetServer.HTML_BASE_URL);
                     } else {
                         // 渲染不了就交给别的 App（比如系统自带的 PDF 阅读器）
                         openWithOtherApp();
@@ -510,7 +666,7 @@ public class FileActivity extends AppCompatActivity {
                     progress.setVisibility(View.GONE);
                     if (text != null) {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(text),
-                                FileOpener.toFileUrlOfDir(getCacheDir()));
+                                LocalAssetServer.HTML_BASE_URL);
                     } else {
                         // 提取不出来（文件损坏等）就交给别的 App
                         openWithOtherApp();
@@ -539,7 +695,7 @@ public class FileActivity extends AppCompatActivity {
                     progress.setVisibility(View.GONE);
                     if (text != null) {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(text),
-                                FileOpener.toFileUrlOfDir(getCacheDir()));
+                                LocalAssetServer.HTML_BASE_URL);
                     } else {
                         openWithOtherApp();
                     }
@@ -559,7 +715,7 @@ public class FileActivity extends AppCompatActivity {
                     String text = FileOpener.extractRtfText(rtf);
                     if (text != null) {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(text),
-                                FileOpener.toFileUrlOfDir(getCacheDir()));
+                                LocalAssetServer.HTML_BASE_URL);
                     } else {
                         openWithOtherApp();
                     }
@@ -574,7 +730,7 @@ public class FileActivity extends AppCompatActivity {
                     progress.setVisibility(View.GONE);
                     if (text != null) {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(text),
-                                FileOpener.toFileUrlOfDir(getCacheDir()));
+                                LocalAssetServer.HTML_BASE_URL);
                     } else {
                         openWithOtherApp();
                     }
@@ -589,7 +745,7 @@ public class FileActivity extends AppCompatActivity {
                     progress.setVisibility(View.GONE);
                     if (text != null) {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(text),
-                                FileOpener.toFileUrlOfDir(getCacheDir()));
+                                LocalAssetServer.HTML_BASE_URL);
                     } else {
                         openWithOtherApp();
                     }
@@ -612,18 +768,24 @@ public class FileActivity extends AppCompatActivity {
                     btnEdit.setVisibility(View.VISIBLE);
 
                     if (FileOpener.isHtml(mime, ext)) {
-                        // HTML 文件：原样渲染，baseUrl 指向它所在目录，
-                        // 这样里面的图片、样式等相对路径才不会丢
-                        isHtmlFile = true;
-                        File parent = copy.getParentFile();
-                        htmlBaseUrl = FileOpener.toFileUrlOfDir(
-                                parent == null ? getCacheDir() : parent);
-                        // HTML 才有"手机/电脑模式"切换
-                        findViewById(R.id.btn_file_viewmode).setVisibility(View.VISIBLE);
-                        renderHtmlPage();
+                        // HTML 文件：原样渲染。
+                        // v1.1.0 安全整改：先把这份 HTML 单独复制到隔离目录 cache/qc_html，
+                        // 只通过虚拟 HTTPS 来源 /html/ 加载——它读不到其它缓存文件，更读不到本地文件；
+                        // 里面的脚本、表单、外链都按不可信网页对待（外链跳转交给浏览页打开）。
+                        if (prepareHtmlPreview(copy)) {
+                            isHtmlFile = true;
+                            htmlBaseUrl = LocalAssetServer.HTML_BASE_URL;
+                            // HTML 才有"手机/电脑模式"切换
+                            findViewById(R.id.btn_file_viewmode).setVisibility(View.VISIBLE);
+                            renderHtmlPage();
+                        } else {
+                            // 隔离副本都放不下：退化成纯文本显示，绝不回退到 file:// 渲染
+                            FileOpener.showHtml(webView, FileOpener.textToHtml(content),
+                                    LocalAssetServer.HTML_BASE_URL);
+                        }
                     } else {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(content),
-                                FileOpener.toFileUrlOfDir(getCacheDir()));
+                                LocalAssetServer.HTML_BASE_URL);
                     }
                 });
                 return;
@@ -676,7 +838,7 @@ public class FileActivity extends AppCompatActivity {
                         renderHtmlPage();
                     } else {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(content),
-                                FileOpener.toFileUrlOfDir(getCacheDir()));
+                                LocalAssetServer.HTML_BASE_URL);
                     }
 
                     doSave(sourceFile);
@@ -957,7 +1119,8 @@ public class FileActivity extends AppCompatActivity {
             docxBridge = new DocxBridge();
             webView.addJavascriptInterface(docxBridge, "QCDoc");
         }
-        webView.loadUrl("file:///android_asset/docx_view.html");
+        // 内置渲染页也走虚拟 HTTPS 来源（/assets/），不再用 file:///android_asset/
+        webView.loadUrl(LocalAssetServer.ASSET_DOCX_VIEW);
     }
 
     /** 按当前模式（手机版/电脑版）渲染 HTML 文件内容 */
@@ -1026,7 +1189,7 @@ public class FileActivity extends AppCompatActivity {
                 + "return document.getElementById('editor_text').value;"
                 + "}"
                 + "</script></body></html>";
-        loadUnique(html, FileOpener.toFileUrlOfDir(getCacheDir()));
+        loadUnique(html, LocalAssetServer.HTML_BASE_URL);
     }
 
     /** 完成编辑：取出文本框内容写回文件，并询问是否保存到下载目录 */
@@ -1060,7 +1223,7 @@ public class FileActivity extends AppCompatActivity {
                     renderHtmlPage();
                 } else {
                     loadUnique(FileOpener.textToHtml(content),
-                            FileOpener.toFileUrlOfDir(getCacheDir()));
+                            LocalAssetServer.HTML_BASE_URL);
                 }
 
                 // 询问用户：修改后的内容要不要顺手存一份到下载目录

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  系统自动备份规则（Android 11 及以下）。
+  qc_forms.xml 里存的是登录账号密码的 AES-GCM 密文：
+  密钥在 Android Keystore 里、不参与备份，密文备份走也没法解密；
+  为了彻底避免敏感数据离开设备，还是把整个文件排除掉。
+--><full-backup-content>
+    <exclude domain="sharedpref" path="qc_forms.xml" />
+</full-backup-content>

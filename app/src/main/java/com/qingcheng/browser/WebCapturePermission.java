@@ -99,6 +99,13 @@ public final class WebCapturePermission {
             return;
         }
 
+        // v1.1.0 安全整改：统一做来源校验——麦克风 / 摄像头只信任 https（或本机）来源；
+        // 明文 http 页面、空来源、非法来源直接拒绝，连弹窗都不弹
+        if (!UrlSafety.isSecureOrigin(request.getOrigin())) {
+            safeDeny(request);
+            return;
+        }
+
         String key = originKey(request.getOrigin());
         String host = originHost(request.getOrigin());
 

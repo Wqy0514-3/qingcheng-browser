@@ -6,7 +6,7 @@
 
 单 Activity 风格、无广告 SDK、无统计上报，依赖只有 AndroidX 和 ZXing，**可以完全离线构建**。
 
-当前版本：**v1.0.43（versionCode 71）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
+当前版本：**v1.1.0（versionCode 72）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
 [下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [开发商官网](https://www.myqykj.com/) · [许可证 GPL-3.0](LICENSE)
 
@@ -38,6 +38,16 @@
 - 多搜索引擎切换（`EnginesActivity`）+ 站内搜索（`SiteSearch`）
 - 可设为系统默认浏览器（`DefaultBrowserHelper`）
 - 网页自动深链与 Intent 兜底（`intent://` 处理）
+
+### 安全与隐私
+- 本地零外发：没有统计、埋点、广告 SDK，书签 / 历史 / 设置只存在本机
+- **密码不交给网页脚本**：自动填充只在用户点「填入」后由 Native 端执行，只允许顶层页面、https（或 localhost）、
+  非无痕；第三方 iframe 读不到；页面跳到其它域名后旧授权立即作废
+- **密码本机加密保存**：账号 / 密码用 Android Keystore 生成的 AES-256-GCM 密钥加密（每条记录独立随机 IV）；
+  密码文件从 Android 自动备份中排除；老版本 XOR 数据首次读取时自动迁移，迁移失败保留原数据
+- **本地文件隔离**：网页与文档预览走虚拟 HTTPS 来源（`WebViewAssetLoader`），导入的 HTML 读不到其它本地文件
+- **HTTPS 优先**：禁止 HTTPS 页面加载 HTTP 混合内容、启用 Safe Browsing、证书错误直接停止加载不提供「继续访问」
+- 外部入口只接受 `http(s)://`，`file://`、`javascript:`、`data:` 等不能从外部直接拉起主浏览器
 
 ### 网页调用麦克风 / 摄像头
 - 网页里的 `navigator.mediaDevices.getUserMedia()` 可用：录音、语音输入、拍照、拍视频、视频通话
@@ -86,12 +96,13 @@
   （详见[安装说明](#微信下载的安装包变成-apk1-怎么装)）
 
 ### 其它
-- 表单记忆：按域名记住账号/密码/手机号，加载和聚焦时自动填（密码 XOR + Base64 存本地；
-  无痕模式跳过；菜单可清除本站记录）
+- 表单记忆：按域名记住账号/密码/手机号。加载登录页先弹青橙确认框，点「填入」才填（密码不经过网页 JS）；
+  密码用 Android Keystore + AES-256-GCM 加密存本地，老版本 XOR 数据自动迁移；只在 https（或 localhost）的
+  顶层页面可用，第三方 iframe 不可用；无痕模式跳过；菜单可清除本站记录
 - 通知权限引导（Android 13+ 权限申请，被拒后限频引导）
 - WebView 预热：首页首帧后预建一个隐藏 WebView，网页打开快约 1 秒（`WebViewWarmer`）；
   进入浏览页后立刻释放这个预热实例，不会同时占着两份内核页面
-- 加载保护：网站证书有问题时提示原因并让用户决定是否继续；超过 25 秒没有进展会给出
+- 加载保护：网站证书有问题时直接停止加载并说明原因（不提供「继续访问」）；超过 25 秒没有进展会给出
   超时说明和「重新加载」，不会永远卡在某个进度
 - 启动时检查更新（`UpdateChecker`）
 - 网页分享（`ShareUtils`，系统 `ACTION_SEND`，无需微信 SDK）
@@ -100,18 +111,18 @@
 
 ## 安装
 
-支持 **Android 7.0（API 24）及以上**，安装包约 3.0 MB。
+支持 **Android 7.0（API 24）及以上**，安装包约 3.1 MB。
 
-1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.0.43.apk`
+1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.1.0.apk`
 2. 点击下载好的文件 → 系统提示「禁止安装未知来源应用」时，点「设置」把**允许安装未知应用**打开，再返回继续
 3. 安装完成，桌面出现「青橙浏览器」图标
 
-> 从 Releases 下载的包 SHA-256 为 `1dfe047db7541e1df506386e66895d1fad30e0278a3c83cf8e16dfd34faf8bbb`。
+> 从 Releases 下载的包 SHA-256 为 `7837624cb31a2656ebda62edc4c4289241a7577f6555827a1ed0d7c8b15e09a2`。
 > 校验方法：`certutil -hashfile 文件名 SHA256`（Windows）或 `sha256sum 文件名`（macOS/Linux）。
 
 ### 微信下载的安装包变成 `.apk.1` 怎么装
 
-用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.0.43.apk.1` —— 微信给后缀偷偷加了个 `.1`，
+用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.1.0.apk.1` —— 微信给后缀偷偷加了个 `.1`，
 目的是防止「点一下就直接安装」。系统按后缀认不出这是安装包，所以点了没反应、或者提示打不开。
 **文件内容完全没坏，青橙浏览器可以直接装它，不需要改名。**
 
@@ -123,7 +134,7 @@
 1. 微信里打开这个文件 → 右上角「···」→ **「用其他应用打开」**
    （有的微信版本是点文件后底部直接出现「其他应用打开」）
 2. 在列表里选 **青橙浏览器**
-3. 青橙会把文件还原成 `qingcheng-browser-v1.0.43.apk` 并复制到自己的缓存，
+3. 青橙会把文件还原成 `qingcheng-browser-v1.1.0.apk` 并复制到自己的缓存，
    然后直接拉起系统安装界面
 4. 第一次会弹「需要授权」——点「去开启」，允许「青橙浏览器」安装未知来源的应用，返回后即开始安装
 
@@ -196,7 +207,7 @@ qingcheng-browser/
 │   └── src/main/
 │       ├── AndroidManifest.xml         # 权限、FileProvider、Activity 声明
 │       ├── assets/                     # docx_view.html + mammoth（docx 渲染）
-│       ├── java/com/qingcheng/browser/ # 32 个类，约 1.51 万行
+│       ├── java/com/qingcheng/browser/ # 35 个类，约 1.62 万行
 │       └── res/                        # 布局、图标、字符串
 ├── gradle/wrapper/                     # Gradle 8.10.2 wrapper
 ├── release/                            # 编译好的安装包
@@ -216,10 +227,11 @@ qingcheng-browser/
 | `WebCapturePermission` | 网页调用麦克风 / 摄像头的授权：确认框、系统权限申请、按网站记住本次选择 |
 | `DesktopFit` | 电脑模式核心：定宽布局、初始缩放、viewport 注入、弹窗滚动救援 |
 | `DeskMouse` | 触控板光标层：手势状态机、合成点击/右键菜单、双指滚动与缩放 |
-| `FileActivity` / `FileOpener` | 本地文件与网页文档预览、源码编辑模式 |
-| `Previewer` | 网页文档抓取（带 Cookie/UA/Referer，处理 30x）供预览用 |
+| `FileActivity` / `FileOpener` | 本地文件与网页文档预览、源码编辑模式（`LocalAssetServer` 提供虚拟 HTTPS 本地资源） |
+| `Previewer` | 网页文档抓取（带 Cookie/UA/Referer，逐跳检查 30x 重定向来源，跨域剥离敏感头）供预览用 |
 | `QrScanActivity` / `QrImageDecoder` / `WifiQr` | 扫码、相册识别、WiFi 入网 |
-| `FormBook` / `FormFill` | 表单记忆（存储 + 页面脚本注入） |
+| `FormBook` / `FormFill` / `SecureStorage` | 表单记忆：存储与旧数据迁移、带来源校验的 WebMessage 自动填充、Keystore + AES-GCM 加密 |
+| `UrlSafety` | URL scheme、来源、同源与安全来源判断的公共小工具 |
 | `DownloadStore` / `DownloadsActivity` | 下载记录与下载管理页 |
 | `Prefs` | 全部本地设置与历史记录（异步写） |
 
@@ -243,7 +255,8 @@ qingcheng-browser/
 - **不支持扩展 / 广告拦截**
 - **不支持 .doc（老版 Word）**：会提示用其它应用打开；`.docx` 用 mammoth 渲染，复杂排版可能失真
 - 电脑模式的触控板是「合成输入」，个别网站的 `<select>` 下拉、富文本编辑器可能需要切到手机模式
-- 表单记忆只在设备本地，不同步、不加密强度很高（XOR 混淆，**不要当密码管理器用**）
+- 表单记忆只存本机、不同步：密码用 Android Keystore + AES-256-GCM 加密（已排除系统自动备份），
+  但只在 https（或 localhost）顶层页面可用，旧版 WebView（< 88）不支持自动填充；仍不建议把它当唯一的密码库
 - 没有自动化测试套件，验证靠模拟器/真机手工冒烟
 
 ---

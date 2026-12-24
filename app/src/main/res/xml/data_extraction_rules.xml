@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  系统自动备份 / 换机迁移规则（Android 12 及以上）。
+  qc_forms.xml 存的是登录账号密码的 AES-GCM 密文，密钥在 Android Keystore 里、
+  不会跟着备份或迁移；这里再把整个文件排除，保证云备份和换机传输都不包含登录信息。
+--><data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="qc_forms.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="qc_forms.xml" />
+    </device-transfer>
+</data-extraction-rules>

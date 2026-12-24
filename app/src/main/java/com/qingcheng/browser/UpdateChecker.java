@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.provider.Settings;
 
 import androidx.core.content.ContextCompat;
@@ -26,6 +27,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
 
 /**
  * 版本更新检查。
@@ -44,6 +47,16 @@ public class UpdateChecker {
 
     public static final String CHECK_URL = "https://www.myqykj.com/qingcheng/version.json";
 
+    // ==================== 更新链路安全约束（v1.2.0 阶段 2） ====================
+    /** 只信任这些自己控制的域名（版本接口与 APK 下载地址都必须落在白名单内） */
+    private static final String[] ALLOWED_HOSTS = {
+            "www.myqykj.com", "myqykj.com", "www.qy69.cn", "qy69.cn"
+    };
+    /** version.json 响应体最大字节数，防止被劫持后灌超大响应拖垮内存 */
+    private static final int MAX_JSON_BYTES = 64 * 1024;
+    /** 最多跟随几次重定向（每一跳都重新校验 HTTPS + 域名白名单） */
+    private static final int MAX_REDIRECTS = 3;
+
     private static final String PREF = "qc_update";
     private static final String K_SKIPPED = "skipped_version";
     /** 用户点"不再提示"时那个版本的版本名（和 code 一起比对才算"同一个版本"） */
@@ -53,6 +66,8 @@ public class UpdateChecker {
 
     /** 下载完成、正在等待"自动安装"的系统下载器编号（-1 表示没有） */
     private static final String K_PENDING_INSTALL = "pending_install_id";
+    /** 这次更新下载对应的发布方 SHA-256 摘要（安装前用来校验下载到的 APK） */
+    private static final String K_PENDING_SHA = "pending_install_sha256";
 
     /** 当前注册着的"下载完成"监听器（同一时间只需要一个） */
     private static BroadcastReceiver sInstallWatcher;
@@ -66,6 +81,8 @@ public class UpdateChecker {
         public String notes;
         /** 服务器上的发布时间：同一个版本号重新上传也会变，用来识别"重新发布" */
         public String publishedAt;
+        /** 发布方给出的 APK SHA-256（64 位小写十六进制），下载完成后安装前必须比对 */
+        public String sha256;
     }
 
     public interface Callback {
@@ -92,45 +109,183 @@ public class UpdateChecker {
         }, "qc-update-check").start();
     }
 
+    /** 域名是不是受信任的自家域名（精确匹配，不做后缀通配） */
+    private static boolean isAllowedHost(String host) {
+        if (host == null) {
+            return false;
+        }
+        String h = host.toLowerCase(Locale.ROOT);
+        for (String allowed : ALLOWED_HOSTS) {
+            if (allowed.equals(h)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 校验地址：必须是 HTTPS、域名在白名单内、不允许带 userInfo 混淆写法；
+     * requireApk=true 时还要求路径以 .apk 结尾（APK 下载地址专用）。
+     */
+    static boolean isAllowedHttpsUrl(String urlStr, boolean requireApk) {
+        if (urlStr == null || urlStr.isEmpty() || urlStr.length() > 512) {
+            return false;
+        }
+        try {
+            URL u = new URL(urlStr);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) {
+                return false;
+            }
+            if (!isAllowedHost(u.getHost())) {
+                return false;
+            }
+            if (u.getUserInfo() != null) {
+                return false;
+            }
+            if (requireApk) {
+                String path = u.getPath();
+                if (path == null || !path.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 是不是合法的 SHA-256 十六进制串（64 位） */
+    static boolean isSha256Hex(String s) {
+        if (s == null || s.length() != 64) {
+            return false;
+        }
+        for (int i = 0; i < 64; i++) {
+            char c = s.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 读取输入流，超过 maxBytes 返回 null；无论成功失败都关闭流 */
+    private static byte[] readLimited(InputStream in, int maxBytes) throws java.io.IOException {
+        if (in == null) {
+            return null;
+        }
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int len;
+            while ((len = in.read(buf)) > 0) {
+                if (bos.size() + len > maxBytes) {
+                    return null;
+                }
+                bos.write(buf, 0, len);
+            }
+            return bos.toByteArray();
+        } finally {
+            try {
+                in.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** 清洗服务器给的文件名：去掉路径成分/危险字符，过长截断，保证以 .apk 结尾 */
+    private static String sanitizeApkName(String raw, String versionName) {
+        String s = raw == null ? "" : raw.trim();
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (slash >= 0) {
+            s = s.substring(slash + 1);
+        }
+        s = s.replaceAll("[\\x00-\\x1f\\\\/:*?\"<>|]", "_");
+        if (s.length() > 80) {
+            s = s.substring(s.length() - 80);
+        }
+        if (s.isEmpty() || s.startsWith(".") || !s.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            s = "青橙浏览器-v" + versionName + ".apk";
+        }
+        return s;
+    }
+
     /** 拉取并解析版本信息，失败返回 null（更新检查不该打扰用户） */
     private static Info fetch() {
         HttpURLConnection conn = null;
         try {
             // 带时间戳，避免中途的 CDN / 浏览器缓存拿到旧版本
-            URL url = new URL(CHECK_URL + "?t=" + System.currentTimeMillis());
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(8000);
-            conn.setRequestProperty("Cache-Control", "no-cache");
-            conn.setInstanceFollowRedirects(true);
+            String target = CHECK_URL + "?t=" + System.currentTimeMillis();
+            int status = -1;
+            // 重定向手动跟：每一跳都重新校验 HTTPS + 域名白名单，防止被 302 到任意地址
+            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                if (!isAllowedHttpsUrl(target, false)) {
+                    return null;
+                }
+                URL url = new URL(target);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setRequestProperty("Cache-Control", "no-cache");
+                conn.setInstanceFollowRedirects(false);
 
-            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                status = conn.getResponseCode();
+                if (status == HttpURLConnection.HTTP_MOVED_PERM
+                        || status == HttpURLConnection.HTTP_MOVED_TEMP
+                        || status == 307 || status == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.isEmpty()) {
+                        return null;
+                    }
+                    target = new URL(new URL(target), loc).toString();
+                    continue;
+                }
+                break;
+            }
+            if (conn == null || status != HttpURLConnection.HTTP_OK) {
                 return null;
             }
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            InputStream in = conn.getInputStream();
-            byte[] buf = new byte[4096];
-            int len;
-            while ((len = in.read(buf)) > 0) {
-                bos.write(buf, 0, len);
+            byte[] body = readLimited(conn.getInputStream(), MAX_JSON_BYTES);
+            if (body == null) {
+                return null;
             }
-            in.close();
 
-            JSONObject j = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+            JSONObject j = new JSONObject(new String(body, StandardCharsets.UTF_8));
             Info info = new Info();
             info.code = j.optInt("versionCode", -1);
-            info.name = j.optString("versionName", "");
-            info.url = j.optString("apkUrl", "");
+            info.name = j.optString("versionName", "").trim();
+            info.url = j.optString("apkUrl", "").trim();
             info.fileName = j.optString("fileName", "");
             info.notes = j.optString("notes", "");
             info.publishedAt = j.optString("publishedAt", "");
-            if (info.code <= 0 || info.url.isEmpty()) {
+            String sha = j.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+
+            // ---- 字段校验（任何一项不合法都当作没有更新，不提示、不下载）----
+            if (info.code <= 0) {
                 return null;
             }
-            // 没写文件名时自己拼一个中文名
-            if (info.fileName.isEmpty()) {
-                info.fileName = "青橙浏览器-v" + info.name + ".apk";
+            // 版本名只接受 数字.数字.数字，最多 4 段数字，防止超长/控制字符
+            if (!info.name.matches("\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}")) {
+                return null;
             }
+            // APK 地址必须是 HTTPS 且落在白名单域名下，路径以 .apk 结尾
+            if (!isAllowedHttpsUrl(info.url, true)) {
+                return null;
+            }
+            // v1.2.0：必须带合法 SHA-256 摘要，没有摘要的更新包不认
+            if (!isSha256Hex(sha)) {
+                return null;
+            }
+            info.sha256 = sha;
+            if (info.notes.length() > 2000) {
+                info.notes = info.notes.substring(0, 2000);
+            }
+            if (info.publishedAt.length() > 64) {
+                info.publishedAt = info.publishedAt.substring(0, 64);
+            }
+            info.fileName = sanitizeApkName(info.fileName, info.name);
             return info;
         } catch (Exception e) {
             return null;
@@ -202,6 +357,12 @@ public class UpdateChecker {
      * 下载完可以在「设置 → 下载管理」里找到并安装。
      */
     public static void download(Context ctx, Info info) {
+        // v1.2.0：下载前再校验一遍来源和摘要（防止绕过 fetch 直接传入被篡改的 Info）
+        if (info == null || !isAllowedHttpsUrl(info.url, true) || !isSha256Hex(info.sha256)) {
+            android.widget.Toast.makeText(ctx, "更新包信息不完整或来源不受信任，已取消下载",
+                    android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
         DownloadManager dm = (DownloadManager) ctx.getSystemService(Context.DOWNLOAD_SERVICE);
         if (dm == null) {
             android.widget.Toast.makeText(ctx, "下载服务不可用", android.widget.Toast.LENGTH_SHORT).show();
@@ -233,9 +394,9 @@ public class UpdateChecker {
             android.widget.Toast.makeText(ctx, "开始下载：" + info.fileName,
                     android.widget.Toast.LENGTH_SHORT).show();
 
-            // 记下这次下载，并监听下载完成——完成后自动弹出安装界面，
+            // 记下这次下载（含发布方摘要），并监听下载完成——完成后校验 SHA-256 再自动弹出安装界面，
             // 不用再跑到「下载管理」里手动点安装
-            markPendingInstall(ctx, id);
+            markPendingInstall(ctx, id, info.sha256);
             registerInstallWatcher(ctx.getApplicationContext(), id);
         } catch (Exception e) {
             android.widget.Toast.makeText(ctx, "无法开始下载，请稍后重试",
@@ -346,6 +507,142 @@ public class UpdateChecker {
             return;
         }
 
+        // v1.2.0：安装前必须用发布方给出的 SHA-256 校验下载到的 APK。
+        // 没有摘要（老记录 / 本地记录被动过）→ 拒绝自动安装，绝不装入来源不明的包。
+        String expected = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                .getString(K_PENDING_SHA, "");
+        if (!isSha256Hex(expected)) {
+            clearPendingInstall(ctx);
+            android.widget.Toast.makeText(ctx,
+                    "安装包校验信息缺失，已取消自动安装，请到「下载管理」手动安装",
+                    android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        // 摘要计算是重活（APK 有几 MB），放到后台线程，绝不阻塞主线程
+        final Context appCtx = ctx.getApplicationContext();
+        final String expectedSha = expected.toLowerCase(Locale.ROOT);
+        new Thread(() -> {
+            boolean match;
+            try {
+                match = verifyDownloadedDigest(appCtx, dm, id, expectedSha);
+            } catch (Throwable t) {
+                match = false;
+            }
+            final boolean digestOk = match;
+            new Handler(Looper.getMainLooper()).post(() ->
+                    continueAutoInstall(appCtx, id, expectedSha, digestOk));
+        }, "qc-update-sha256").start();
+    }
+
+    /**
+     * 计算已下载 APK 的 SHA-256 并与发布方摘要比对（在后台线程调用）。
+     * 首选 DownloadManager.openDownloadedFile()，失败再退回系统给的地址读取。
+     */
+    private static boolean verifyDownloadedDigest(Context ctx, DownloadManager dm,
+                                                  long id, String expectedSha) {
+        // 1) 首选：DownloadManager.openDownloadedFile(id) 直接拿文件描述符
+        ParcelFileDescriptor pfd = null;
+        try {
+            pfd = dm.openDownloadedFile(id);
+            if (pfd != null) {
+                InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pfd);
+                pfd = null; // 交给 AutoCloseInputStream 负责关闭
+                try {
+                    return digestStream(in, expectedSha);
+                } finally {
+                    try {
+                        in.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // 某些机型/系统版本不允许直接 open，走下面的兜底
+        } finally {
+            if (pfd != null) {
+                try {
+                    pfd.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        // 2) 兜底：用系统给的地址读（安卓 10+ 是 content://，更老是 file://）
+        InputStream in = null;
+        try {
+            Uri uri = dm.getUriForDownloadedFile(id);
+            if (uri == null) {
+                return false;
+            }
+            if ("file".equals(uri.getScheme())) {
+                in = new java.io.FileInputStream(new File(uri.getPath()));
+            } else {
+                in = ctx.getContentResolver().openInputStream(uri);
+            }
+            return digestStream(in, expectedSha);
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    /** 流式计算 SHA-256 并比对；流为空或异常一律不通过 */
+    private static boolean digestStream(InputStream in, String expectedSha) {
+        if (in == null) {
+            return false;
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[16 * 1024];
+            int len;
+            long total = 0;
+            // 512MB 硬上限：正常 APK 远小于此，防止异常流把校验拖死
+            while ((len = in.read(buf)) > 0) {
+                total += len;
+                if (total > 512L * 1024 * 1024) {
+                    return false;
+                }
+                md.update(buf, 0, len);
+            }
+            if (total <= 0) {
+                return false;
+            }
+            byte[] d = md.digest();
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : d) {
+                sb.append(String.format(Locale.ROOT, "%02x", b));
+            }
+            return sb.toString().equalsIgnoreCase(expectedSha);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 摘要校验通过后再继续安装流程。
+     *
+     * 需要先授权"安装未知应用"时：引导用户去开启，并保留待安装标记，
+     * 授权回来后由 {@link #resumePendingInstall(Context)} 自动接着装。
+     */
+    private static void continueAutoInstall(Context ctx, long id, String expectedSha,
+                                            boolean digestOk) {
+        if (!digestOk) {
+            clearPendingInstall(ctx);
+            android.widget.Toast.makeText(ctx,
+                    "安装包校验失败（SHA-256 不一致），已取消安装，请重新检查更新",
+                    android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        DownloadManager dm = (DownloadManager) ctx.getSystemService(Context.DOWNLOAD_SERVICE);
+        if (dm == null) {
+            return;
+        }
         Uri uri = null;
         try {
             uri = dm.getUriForDownloadedFile(id);
@@ -359,7 +656,7 @@ public class UpdateChecker {
         // 安卓 8.0 起要先允许"安装未知应用"。引导用户去开启，
         // 授权回来后 resumePendingInstall() 会自动接着弹出安装。
         if (Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls()) {
-            markPendingInstall(ctx, id);
+            markPendingInstall(ctx, id, expectedSha);
             android.widget.Toast.makeText(ctx,
                     "下载完成，请允许青橙浏览器安装应用", android.widget.Toast.LENGTH_LONG).show();
             try {
@@ -409,13 +706,19 @@ public class UpdateChecker {
         }
     }
 
-    private static void markPendingInstall(Context ctx, long id) {
+    private static void markPendingInstall(Context ctx, long id, String sha256) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-                .edit().putLong(K_PENDING_INSTALL, id).apply();
+                .edit()
+                .putLong(K_PENDING_INSTALL, id)
+                .putString(K_PENDING_SHA, sha256 == null ? "" : sha256)
+                .apply();
     }
 
     private static void clearPendingInstall(Context ctx) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-                .edit().remove(K_PENDING_INSTALL).apply();
+                .edit()
+                .remove(K_PENDING_INSTALL)
+                .remove(K_PENDING_SHA)
+                .apply();
     }
 }

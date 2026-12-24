@@ -3,6 +3,7 @@ package com.qingcheng.browser;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.pdf.PdfRenderer;
@@ -31,6 +32,32 @@ import java.util.zip.ZipInputStream;
 public class FileOpener {
 
     // 临时文件目录由 LocalAssetServer.filesDir() 统一提供（cache/opened_files）
+
+    // ==================== 解析安全阈值（v1.2.0 阶段 2） ====================
+    /** ZIP 类文档（xlsx/pptx/epub/odt）最多允许的条目数，防大量小条目拖垮解析 */
+    public static final int MAX_ZIP_ENTRIES = 2000;
+    /** ZIP 单个条目解压后的最大字节数 */
+    public static final long MAX_ZIP_ENTRY_BYTES = 50L * 1024 * 1024;
+    /** ZIP 所有条目解压后的累计最大字节数 */
+    public static final long MAX_ZIP_TOTAL_BYTES = 200L * 1024 * 1024;
+    /** 单个条目的最大压缩率（解压/压缩），超过视为异常压缩包 */
+    public static final int MAX_ZIP_RATIO = 100;
+    /** PDF 最多渲染的页数 */
+    public static final int MAX_PDF_PAGES = 200;
+    /** PDF 单页渲染像素上限（宽×高） */
+    public static final long MAX_PDF_PAGE_PIXELS = 8_000_000L;
+    /** PDF 全部页面渲染像素预算 */
+    public static final long MAX_PDF_TOTAL_PIXELS = 48_000_000L;
+    /** DOCX 文件大小上限（交给 mammoth 渲染前校验） */
+    public static final long MAX_DOCX_BYTES = 50L * 1024 * 1024;
+    /** 图片直接交给 WebView 解码时的像素上限；超过先在后台缩到安全尺寸 */
+    public static final long MAX_IMAGE_PIXELS = 40_000_000L;
+    /** 图片单边最大像素 */
+    public static final int MAX_IMAGE_SIDE = 12000;
+    /** 纯文本一次读入内存的最大字节数 */
+    public static final long MAX_TEXT_BYTES = 20L * 1024 * 1024;
+    /** 老版 Office（doc/xls/ppt）二进制扫描的最大字节数 */
+    public static final long MAX_LEGACY_OFFICE_BYTES = 50L * 1024 * 1024;
 
     // ==================== 文件类型判断 ====================
 
@@ -278,14 +305,27 @@ public class FileOpener {
             if (in == null) {
                 return null;
             }
-            FileOutputStream fos = new FileOutputStream(out);
-            byte[] buffer = new byte[8192];
-            int len;
-            while ((len = in.read(buffer)) > 0) {
-                fos.write(buffer, 0, len);
+            // v1.2.0：用 finally 保证输入/输出流一定关闭（之前异常时只关一半，会泄漏文件描述符）
+            FileOutputStream fos = null;
+            try {
+                fos = new FileOutputStream(out);
+                byte[] buffer = new byte[8192];
+                int len;
+                while ((len = in.read(buffer)) > 0) {
+                    fos.write(buffer, 0, len);
+                }
+            } finally {
+                if (fos != null) {
+                    try {
+                        fos.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+                try {
+                    in.close();
+                } catch (Exception ignored) {
+                }
             }
-            fos.close();
-            in.close();
             return out;
         } catch (Exception e) {
             android.util.Log.e("FileOpener", "copyToCache 复制文件失败：" + e);
@@ -324,11 +364,14 @@ public class FileOpener {
 
     // ==================== 各种内容的渲染 ====================
 
-    /** 读文本文件的内容（自动识别 UTF-8 和 GBK 两种常见中文编码） */
+    /** 读文本文件的内容（自动识别 UTF-8 和 GBK 两种常见中文编码）；超过大小上限返回 null */
     public static String readText(File file) {
         try {
-            // 一次把整个文件读进内存（文本文件通常不大）
-            byte[] data = readAllBytes(file);
+            if (file == null || file.length() > MAX_TEXT_BYTES) {
+                return null;
+            }
+            // 一次把整个文件读进内存（文本文件通常不大，已在上面限制上限）
+            byte[] data = readAllBytes(file, MAX_TEXT_BYTES);
             if (data == null) {
                 return null;
             }
@@ -348,20 +391,38 @@ public class FileOpener {
         }
     }
 
-    /** 把整个文件读成字节数组（文件不存在或读失败返回 null） */
-    private static byte[] readAllBytes(File file) {
+    /**
+     * 把整个文件读成字节数组（文件不存在、读失败或超过 maxBytes 返回 null）。
+     * v1.2.0：加了大小上限和 finally 关闭流，避免超大文件把内存撑爆。
+     */
+    private static byte[] readAllBytes(File file, long maxBytes) {
+        java.io.FileInputStream in = null;
         try {
-            java.io.FileInputStream in = new java.io.FileInputStream(file);
+            if (file == null || maxBytes <= 0 || file.length() > maxBytes) {
+                return null;
+            }
+            in = new java.io.FileInputStream(file);
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
+            long total = 0;
             int len;
             while ((len = in.read(buffer)) > 0) {
+                total += len;
+                if (total > maxBytes) {
+                    return null;
+                }
                 bos.write(buffer, 0, len);
             }
-            in.close();
             return bos.toByteArray();
         } catch (Exception e) {
             return null;
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Exception ignored) {
+                }
+            }
         }
     }
 
@@ -408,17 +469,38 @@ public class FileOpener {
                     .append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
                     .append("<style>body{margin:0;background:#4a4a4a;}")
                     .append("img{width:100%;display:block;margin:8px 0;background:#fff;}")
+                    .append(".tip{padding:12px;color:#fff;font-size:14px;text-align:center;}")
                     .append("</style></head><body>");
 
-            for (int i = 0; i < pageCount; i++) {
+            // v1.2.0：页数上限 + 像素预算，防止超大 PDF / 超多页 PDF 把内存和缓存撑爆
+            int limit = Math.min(pageCount, MAX_PDF_PAGES);
+            long totalPixels = 0;
+            int rendered = 0;
+            for (int i = 0; i < limit; i++) {
                 PdfRenderer.Page page = renderer.openPage(i);
+                Bitmap bitmap = null;
+                FileOutputStream fos = null;
                 try {
-                    // PDF 页面尺寸单位是点（1/72 英寸），乘 2 让文字更清晰
+                    // PDF 页面尺寸单位是点（1/72 英寸），默认乘 2 让文字更清晰
                     int scale = 2;
-                    int width = Math.max(1, page.getWidth() * scale);
-                    int height = Math.max(1, page.getHeight() * scale);
+                    long baseW = Math.max(1, (long) page.getWidth() * scale);
+                    long baseH = Math.max(1, (long) page.getHeight() * scale);
+                    // 单页像素超预算：按比例降采样
+                    double ratio = (double) MAX_PDF_PAGE_PIXELS / ((double) baseW * baseH);
+                    if (ratio < 1.0) {
+                        baseW = Math.max(1, (long) (baseW * Math.sqrt(ratio)));
+                        baseH = Math.max(1, (long) (baseH * Math.sqrt(ratio)));
+                    }
+                    // 总像素预算用完了：后面的页不再渲染
+                    if (totalPixels + baseW * baseH > MAX_PDF_TOTAL_PIXELS) {
+                        page.close();
+                        page = null;
+                        break;
+                    }
+                    int width = (int) Math.min(baseW, Integer.MAX_VALUE);
+                    int height = (int) Math.min(baseH, Integer.MAX_VALUE);
 
-                    Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                    bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                     // 先铺白底，不然透明的地方变黑色
                     Canvas canvas = new Canvas(bitmap);
                     canvas.drawColor(Color.WHITE);
@@ -427,23 +509,50 @@ public class FileOpener {
                     // 存成 PNG，HTML 里用 <img> 引用
                     String pageName = "pdf_page_" + (i + 1) + ".png";
                     File img = new File(pdfDir, pageName);
-                    FileOutputStream fos = new FileOutputStream(img);
+                    fos = new FileOutputStream(img);
                     bitmap.compress(Bitmap.CompressFormat.PNG, 90, fos);
-                    fos.close();
-                    bitmap.recycle();
+                    totalPixels += (long) width * height;
+                    rendered++;
 
                     sb.append("<img src=\"")
                             .append(LocalAssetServer.BASE)
                             .append(LocalAssetServer.PATH_PDF)
                             .append(pageName)
                             .append("\">");
-                } catch (Exception ignored) {
-                    // 某一页渲染失败就跳过，不影响其它页
+                } catch (Throwable ignored) {
+                    // 某一页渲染失败（含内存不足）就跳过，不影响其它页
                 } finally {
-                    page.close();
+                    if (fos != null) {
+                        try {
+                            fos.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (bitmap != null) {
+                        try {
+                            bitmap.recycle();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (page != null) {
+                        try {
+                            page.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
                 }
             }
-
+            if (rendered == 0) {
+                // 一页都没渲染出来，交给外部 App 打开
+                return null;
+            }
+            if (limit < pageCount) {
+                sb.append("<div class=\"tip\">仅显示前 ").append(limit)
+                        .append(" 页（共 ").append(pageCount).append(" 页）</div>");
+            } else if (rendered < limit) {
+                sb.append("<div class=\"tip\">受内存预算限制，仅显示前 ").append(rendered)
+                        .append(" 页（共 ").append(pageCount).append(" 页）</div>");
+            }
             sb.append("</body></html>");
             return sb.toString();
         } catch (Throwable e) {
@@ -465,19 +574,83 @@ public class FileOpener {
     }
 
     /**
+     * ZIP 解析守卫（v1.2.0）：统一限制条目数、单条大小、累计大小和压缩率，
+     * 并在 finally 里保证 ZipInputStream 一定关闭（之前异常时会泄漏流）。
+     */
+    private static final class ZipGuard {
+        final ZipInputStream zip;
+        ZipEntry current;
+        int entries;
+        long total;
+        /** 条目数超过上限：整份文件视为异常压缩包，调用方应放弃解析 */
+        boolean aborted;
+
+        ZipGuard(File file) throws java.io.IOException {
+            this.zip = new ZipInputStream(new java.io.FileInputStream(file));
+        }
+
+        /** 取下一个条目；超过条目数上限时置 aborted 并返回 null（视为异常压缩包） */
+        ZipEntry next() throws java.io.IOException {
+            ZipEntry e = zip.getNextEntry();
+            current = e;
+            if (e != null && ++entries > MAX_ZIP_ENTRIES) {
+                aborted = true;
+                current = null;
+                return null;
+            }
+            return e;
+        }
+
+        /**
+         * 读取当前条目的全部内容（UTF-8）。
+         * 超过单条上限、累计上限或压缩率异常时返回 null，由调用方放弃解析。
+         */
+        String readCurrent() throws java.io.IOException {
+            ZipEntry cur = current;
+            long compressed = cur == null ? -1 : cur.getCompressedSize();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            long entryBytes = 0;
+            int len;
+            while ((len = zip.read(buffer)) > 0) {
+                entryBytes += len;
+                total += len;
+                if (entryBytes > MAX_ZIP_ENTRY_BYTES || total > MAX_ZIP_TOTAL_BYTES) {
+                    return null;
+                }
+                // 流式压缩率检查：ZipInputStream 里的 compressedSize 常为 -1，
+                // 拿得到才校验；拿不到就靠上面的绝对大小上限兜底
+                if (compressed > 0 && entryBytes > compressed * MAX_ZIP_RATIO) {
+                    return null;
+                }
+                bos.write(buffer, 0, len);
+            }
+            return bos.toString("UTF-8");
+        }
+
+        void close() {
+            try {
+                zip.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
      * 从 Word / Excel / PPT 文件里把文字提取出来。
      *
      * 这些文件本质是一个 zip 压缩包，里面是 XML，
      * 把 XML 里的文字节点抓出来拼起来就能看了。
      *
-     * @return 提取到的文字；失败返回 null
+     * @return 提取到的文字；失败或超出安全阈值返回 null
      */
     public static String extractOfficeText(File file) {
         StringBuilder sb = new StringBuilder();
+        ZipGuard guard = null;
         try {
-            ZipInputStream zip = new ZipInputStream(new java.io.FileInputStream(file));
+            guard = new ZipGuard(file);
             ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
+            while ((entry = guard.next()) != null) {
                 String name = entry.getName();
                 // Word 正文、Excel 共享字符串、Excel 表格、PPT 每页幻灯片
                 boolean isWord = name.equals("word/document.xml");
@@ -488,13 +661,11 @@ public class FileOpener {
                     continue;
                 }
 
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                byte[] buffer = new byte[8192];
-                int len;
-                while ((len = zip.read(buffer)) > 0) {
-                    bos.write(buffer, 0, len);
+                String xml = guard.readCurrent();
+                if (xml == null) {
+                    // 超出阈值（压缩炸弹/超大文档）：整份放弃
+                    return null;
                 }
-                String xml = bos.toString("UTF-8");
 
                 if (isWord) {
                     // Word：每个 <w:p> 是一个段落，按段落切分，段与段之间换行
@@ -529,10 +700,16 @@ public class FileOpener {
                     }
                 }
             }
-            zip.close();
+            if (guard.aborted) {
+                return null;   // 条目数超过上限：整份放弃
+            }
             return sb.length() > 0 ? sb.toString() : null;
         } catch (Exception e) {
             return null;
+        } finally {
+            if (guard != null) {
+                guard.close();
+            }
         }
     }
 
@@ -586,7 +763,7 @@ public class FileOpener {
      */
     public static String extractLegacyOfficeText(File file) {
         try {
-            byte[] data = readAllBytes(file);
+            byte[] data = readAllBytes(file, MAX_LEGACY_OFFICE_BYTES);
             if (data == null || data.length < 8) {
                 return null;
             }
@@ -695,23 +872,23 @@ public class FileOpener {
      * 段落是 &lt;text:p&gt; 节点。先把每个段落转成一行，再剥标签。
      */
     public static String extractOdfText(File file) {
+        ZipGuard guard = null;
         try {
-            ZipInputStream zip = new ZipInputStream(new java.io.FileInputStream(file));
+            guard = new ZipGuard(file);
             ZipEntry entry;
             String contentXml = null;
-            while ((entry = zip.getNextEntry()) != null) {
+            while ((entry = guard.next()) != null) {
                 if (entry.getName().equals("content.xml") && !entry.isDirectory()) {
-                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                    byte[] buffer = new byte[8192];
-                    int len;
-                    while ((len = zip.read(buffer)) > 0) {
-                        bos.write(buffer, 0, len);
+                    contentXml = guard.readCurrent();
+                    if (contentXml == null) {
+                        return null;
                     }
-                    contentXml = bos.toString("UTF-8");
                     break;
                 }
             }
-            zip.close();
+            if (guard.aborted) {
+                return null;   // 条目数超过上限：整份放弃
+            }
             if (contentXml == null) {
                 return null;
             }
@@ -725,6 +902,10 @@ public class FileOpener {
             return text.isEmpty() ? null : text;
         } catch (Exception e) {
             return null;
+        } finally {
+            if (guard != null) {
+                guard.close();
+            }
         }
     }
 
@@ -734,10 +915,11 @@ public class FileOpener {
      */
     private static String extractTextFromZip(File file, String[] suffixes) {
         StringBuilder sb = new StringBuilder();
+        ZipGuard guard = null;
         try {
-            ZipInputStream zip = new ZipInputStream(new java.io.FileInputStream(file));
+            guard = new ZipGuard(file);
             ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
+            while ((entry = guard.next()) != null) {
                 String name = entry.getName().toLowerCase();
                 boolean want = false;
                 for (String suffix : suffixes) {
@@ -749,13 +931,11 @@ public class FileOpener {
                 if (!want || entry.isDirectory()) {
                     continue;
                 }
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                byte[] buffer = new byte[8192];
-                int len;
-                while ((len = zip.read(buffer)) > 0) {
-                    bos.write(buffer, 0, len);
+                String html = guard.readCurrent();
+                if (html == null) {
+                    // 超出阈值（压缩炸弹/超大电子书）：整份放弃
+                    return null;
                 }
-                String html = bos.toString("UTF-8");
                 // 段落类标签结束的地方补个换行，不然整本书挤成一大段
                 html = html.replace("</p>", "</p>\n")
                         .replace("</div>", "</div>\n")
@@ -776,10 +956,16 @@ public class FileOpener {
                     sb.append(text.trim());
                 }
             }
-            zip.close();
+            if (guard.aborted) {
+                return null;   // 条目数超过上限：整份放弃
+            }
             return sb.length() > 0 ? sb.toString() : null;
         } catch (Exception e) {
             return null;
+        } finally {
+            if (guard != null) {
+                guard.close();
+            }
         }
     }
 
@@ -796,6 +982,136 @@ public class FileOpener {
         // 再去掉所有剩余的标签
         text = text.replaceAll("(?s)<[^>]*>", "");
         return text;
+    }
+
+    /** 解析超限或失败时给用户的统一提示 */
+    public static final String MSG_PARSE_LIMIT =
+            "文件过大或格式异常，无法在青橙内预览，已转交其它应用打开";
+
+    /**
+     * 图片显示前的尺寸保护（v1.2.0）。
+     *
+     * 小图原样返回；超大图（总像素或单边超过上限）先在后台缩到安全尺寸再交给 WebView 解码，
+     * 防止几千万像素的大图把 WebView 渲染进程撑爆。
+     * 注意：解码和压缩都很耗时，必须在后台线程调用；失败时返回原文件。
+     */
+    public static File prepareImageForView(File src) {
+        if (src == null || !src.isFile()) {
+            return src;
+        }
+        String lower = src.getName().toLowerCase();
+        // SVG 是矢量图、ICO 是小图标，不走位图解码
+        if (lower.endsWith(".svg") || lower.endsWith(".ico")) {
+            return src;
+        }
+        Bitmap decoded = null;
+        Bitmap scaled = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(src.getAbsolutePath(), bounds);
+            int w = bounds.outWidth;
+            int h = bounds.outHeight;
+            if (w <= 0 || h <= 0) {
+                return src;
+            }
+            if ((long) w * h <= MAX_IMAGE_PIXELS && Math.max(w, h) <= MAX_IMAGE_SIDE) {
+                return src;
+            }
+            // inSampleSize 只能取 2 的幂，先粗略缩到上限的一半以内
+            int sample = 1;
+            while (sample < 64
+                    && ((long) (w / sample) * (h / sample) > MAX_IMAGE_PIXELS / 2
+                    || Math.max(w / sample, h / sample) > MAX_IMAGE_SIDE / 2)) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            decoded = BitmapFactory.decodeFile(src.getAbsolutePath(), opts);
+            if (decoded == null) {
+                return src;
+            }
+            int bw = decoded.getWidth();
+            int bh = decoded.getHeight();
+            double ratio = 1.0;
+            if ((long) bw * bh > MAX_IMAGE_PIXELS) {
+                ratio = Math.min(ratio, Math.sqrt((double) MAX_IMAGE_PIXELS / ((double) bw * bh)));
+            }
+            if (Math.max(bw, bh) > MAX_IMAGE_SIDE) {
+                ratio = Math.min(ratio, (double) MAX_IMAGE_SIDE / Math.max(bw, bh));
+            }
+            Bitmap out = decoded;
+            if (ratio < 1.0) {
+                int nw = Math.max(1, (int) (bw * ratio));
+                int nh = Math.max(1, (int) (bh * ratio));
+                scaled = Bitmap.createScaledBitmap(decoded, nw, nh, true);
+                out = scaled;
+            }
+            File dst = new File(src.getParentFile(), "view_" + src.getName() + ".jpg");
+            FileOutputStream fos = null;
+            try {
+                fos = new FileOutputStream(dst);
+                out.compress(Bitmap.CompressFormat.JPEG, 88, fos);
+            } finally {
+                if (fos != null) {
+                    try {
+                        fos.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            if (scaled != null && scaled != decoded) {
+                scaled.recycle();
+            }
+            decoded.recycle();
+            return dst.exists() && dst.length() > 0 ? dst : src;
+        } catch (Throwable t) {
+            // 解码失败/内存不足：交回原文件，让 WebView 自己尝试
+            try {
+                if (scaled != null && scaled != decoded) {
+                    scaled.recycle();
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (decoded != null) {
+                    decoded.recycle();
+                }
+            } catch (Throwable ignored) {
+            }
+            return src;
+        }
+    }
+
+    /** DOCX 是否在可渲染的大小上限内（v1.2.0：50MB） */
+    public static boolean isDocxPreviewable(File file) {
+        return file != null && file.isFile() && file.length() <= MAX_DOCX_BYTES;
+    }
+
+    /**
+     * 图片查看页（v1.2.0）。
+     *
+     * 以前把图片地址直接交给 WebView 当文档加载，部分内核（如 WebView 91）会把宽度超过屏幕的图
+     * 定位到可视区域下方，用户看到的是一片全黑。改成加载一个极简查看页：黑色背景、图片居中、
+     * 按屏幕宽高自适应缩小，双指缩放仍由 WebView 自己处理。
+     *
+     * @param imgUrl 图片的虚拟 HTTPS 地址（LocalAssetServer /files/ 下的文件）
+     */
+    public static String imageToHtml(String imgUrl) {
+        String safe = imgUrl == null ? "" : imgUrl
+                .replace("&", "&amp;")
+                .replace("\"", "&quot;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;");
+        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+                + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=8.0, user-scalable=yes\">"
+                + "<style>"
+                + "html,body{margin:0;padding:0;height:100%;background:#000;}"
+                + "body{display:-webkit-box;display:-webkit-flex;display:flex;"
+                + "-webkit-box-align:center;-webkit-align-items:center;align-items:center;"
+                + "-webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;}"
+                + "img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;}"
+                + "</style></head><body><img src=\"" + safe + "\" alt=\"\"></body></html>";
     }
 
     // ==================== 转交给别的 App ====================
@@ -815,6 +1131,14 @@ public class FileOpener {
 
             Intent chooser = Intent.createChooser(intent, "选择要打开的应用");
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            // v1.2.0：把青橙自己从候选里排除——否则遇到只有青橙认得的文件类型时，
+            // "转交其它应用"会经系统选择器又转回 FileActivity，形成死循环
+            try {
+                chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
+                        new android.content.ComponentName[]{
+                                new android.content.ComponentName(context, FileActivity.class)});
+            } catch (Throwable ignored) {
+            }
             context.startActivity(chooser);
             return true;
         } catch (Exception e) {

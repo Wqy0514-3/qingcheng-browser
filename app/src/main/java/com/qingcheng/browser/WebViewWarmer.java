@@ -37,12 +37,33 @@ public final class WebViewWarmer {
     private static boolean started;
     /** 还没执行的那次预热（释放时要能取消掉，否则会白建一个隐藏 WebView） */
     private static Runnable pending;
+    /** 预热实例的存活超时任务（v1.2.0：超过 KEEP_MS 没被用到就自动释放） */
+    private static Runnable expiry;
     /** 主线程 Handler，预热和取消都走它 */
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     /** 延后多久开始预热：先让首页把首帧画出来，别和首页抢 CPU */
     private static final long START_DELAY = 300L;
+    /** 预热实例最长保留多久：用户迟迟没进浏览页就自动释放，不长期占着一个隐藏内核页面 */
+    private static final long KEEP_MS = 120_000L;
 
     private WebViewWarmer() {
+    }
+
+    /** 安排超时释放：到点还没被浏览页 release() 掉就自动释放 */
+    private static void scheduleExpiry() {
+        cancelExpiry();
+        expiry = () -> {
+            expiry = null;
+            release();
+        };
+        MAIN.postDelayed(expiry, KEEP_MS);
+    }
+
+    private static void cancelExpiry() {
+        if (expiry != null) {
+            MAIN.removeCallbacks(expiry);
+            expiry = null;
+        }
     }
 
     /**
@@ -53,6 +74,7 @@ public final class WebViewWarmer {
      * 后续新建的 WebView 依然是热的（这才是预热的目的）。
      */
     public static void release() {
+        cancelExpiry();
         // 还没开始预热（用户点得很快）：把排队的任务取消，别再建了
         if (pending != null) {
             MAIN.removeCallbacks(pending);
@@ -79,6 +101,15 @@ public final class WebViewWarmer {
     public static void warmUp(Context context) {
         if (started || context == null) {
             return;
+        }
+        // v1.2.0：低内存机型跳过预热——多留一个隐藏 WebView 反而更容易把首页挤到后台被杀
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null && am.isLowRamDevice()) {
+                return;
+            }
+        } catch (Throwable ignored) {
         }
         started = true;
         final Context app = context.getApplicationContext();
@@ -117,6 +148,8 @@ public final class WebViewWarmer {
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body></body></html>",
                     "text/html", "utf-8", null);
             warmer = w;
+            // 到点还没进浏览页就自动释放（v1.2.0）
+            scheduleExpiry();
         } catch (Throwable t) {
             // 预热只是为了更快，失败了就当没这回事
             warmer = null;

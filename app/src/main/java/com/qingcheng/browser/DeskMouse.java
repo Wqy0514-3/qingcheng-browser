@@ -1643,6 +1643,11 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
 
     void detach() {
         ui.removeCallbacksAndMessages(null);
+        // v1.2.0：页面销毁时把注入过的 JS 桥也摘掉，不留可被脚本访问的接口
+        try {
+            web.removeJavascriptInterface("QCDesk");
+        } catch (Throwable ignored) {
+        }
         try {
             container.removeView(cursor);
         } catch (Throwable ignored) {

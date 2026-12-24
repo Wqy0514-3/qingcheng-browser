@@ -115,19 +115,35 @@ public class FileActivity extends AppCompatActivity {
             if (f == null || !f.exists()) {
                 return "";
             }
+            // v1.2.0：超过 DOCX 大小上限直接拒绝读取；并在读取循环里再次限长，异常时也保证关流
+            if (!FileOpener.isDocxPreviewable(f)) {
+                return "";
+            }
+            FileInputStream in = null;
             try {
-                FileInputStream in = new FileInputStream(f);
+                in = new FileInputStream(f);
                 java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
                 byte[] buffer = new byte[8192];
+                long total = 0;
                 int len;
                 while ((len = in.read(buffer)) > 0) {
+                    total += len;
+                    if (total > FileOpener.MAX_DOCX_BYTES) {
+                        return "";
+                    }
                     bos.write(buffer, 0, len);
                 }
-                in.close();
                 return android.util.Base64.encodeToString(
                         bos.toByteArray(), android.util.Base64.NO_WRAP);
             } catch (Exception e) {
                 return "";
+            } finally {
+                if (in != null) {
+                    try {
+                        in.close();
+                    } catch (Exception ignored) {
+                    }
+                }
             }
         }
     }
@@ -283,6 +299,7 @@ public class FileActivity extends AppCompatActivity {
         // 现在和浏览页一样，先摘离窗口再销毁。
         if (webView != null) {
             try {
+                DesktopFit.cancelPending(webView);
                 // 去掉 docx 桥，防止残留的 JS 接口被后续页面利用
                 try {
                     webView.removeJavascriptInterface("QCDoc");
@@ -401,6 +418,8 @@ public class FileActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                // v1.2.0：进入新页面，上一页的延迟适配任务全部作废
+                DesktopFit.beginPage(view);
                 // 电脑版：按此刻的实测宽度把初始缩放定下来，页面第一帧就是完整的
                 if (desktopMode) {
                     DesktopFit.applyInitialScale(view);
@@ -519,10 +538,15 @@ public class FileActivity extends AppCompatActivity {
             });
         }
         if (desktopMode && webView != null) {
-            webView.postDelayed(() -> {
+            final WebView w = webView;
+            w.postDelayed(() -> {
+                // v1.2.0：窗口已销毁就不再对旧 WebView 做适配
+                if (webView != w) {
+                    return;
+                }
                 // 转屏后宽度变了，初始缩放按新宽度重设
-                DesktopFit.applyInitialScale(webView);
-                DesktopFit.fitWithRetry(webView);
+                DesktopFit.applyInitialScale(w);
+                DesktopFit.fitWithRetry(w);
             }, 150);
         }
     }
@@ -616,7 +640,8 @@ public class FileActivity extends AppCompatActivity {
 
             // 图片：WebView 可以直接显示，保存时进相册
             if (FileOpener.isImage(mime, ext) && copy != null) {
-                final File img = copy;
+                // v1.2.0：超大图片先在后台线程缩到安全尺寸，避免 WebView 解码几千万像素的图把渲染进程撑爆
+                final File img = FileOpener.prepareImageForView(copy);
                 // v1.1.0：图片副本通过虚拟 HTTPS 来源（/files/）加载，不再用 file:// 地址
                 final String imgUrl = LocalAssetServer.urlFor(LocalAssetServer.PATH_FILES,
                         LocalAssetServer.filesDir(this), img);
@@ -627,7 +652,10 @@ public class FileActivity extends AppCompatActivity {
                         return;
                     }
                     isImageFile = true;
-                    webView.loadUrl(imgUrl);
+                    // v1.2.0：改用极简查看页显示图片（黑底居中、按屏宽适配）。
+                    // 直接把图片地址当文档 loadUrl 时，部分内核会把宽图排到屏幕外，只剩一片黑。
+                    FileOpener.showHtml(webView, FileOpener.imageToHtml(imgUrl),
+                            LocalAssetServer.HTML_BASE_URL);
                 });
                 return;
             }
@@ -642,8 +670,8 @@ public class FileActivity extends AppCompatActivity {
                         FileOpener.showHtml(webView, html,
                                 LocalAssetServer.HTML_BASE_URL);
                     } else {
-                        // 渲染不了就交给别的 App（比如系统自带的 PDF 阅读器）
-                        openWithOtherApp();
+                        // 渲染不了（损坏、超过页数/像素上限）就交给别的 App（比如系统自带的 PDF 阅读器）
+                        openOtherWithHint();
                     }
                 });
                 return;
@@ -652,6 +680,14 @@ public class FileActivity extends AppCompatActivity {
             // 新版 Word（docx）：用 mammoth.js 开源库转成网页，标题/加粗/表格/图片都保留
             if (FileOpener.isDocx(mime, ext) && copy != null) {
                 final File docx = copy;
+                // v1.2.0：DOCX 超过 50MB 不交给 WebView 渲染（整份 base64 进 JS 会直接 OOM）
+                if (!FileOpener.isDocxPreviewable(docx)) {
+                    runOnUiThread(() -> {
+                        progress.setVisibility(View.GONE);
+                        openOtherWithHint();
+                    });
+                    return;
+                }
                 runOnUiThread(() -> {
                     progress.setVisibility(View.GONE);
                     renderDocxWithMammoth(docx);
@@ -668,8 +704,8 @@ public class FileActivity extends AppCompatActivity {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(text),
                                 LocalAssetServer.HTML_BASE_URL);
                     } else {
-                        // 提取不出来（文件损坏等）就交给别的 App
-                        openWithOtherApp();
+                        // 提取不出来（文件损坏或超出解析安全阈值）就交给别的 App
+                        openOtherWithHint();
                     }
                 });
                 return;
@@ -697,7 +733,7 @@ public class FileActivity extends AppCompatActivity {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(text),
                                 LocalAssetServer.HTML_BASE_URL);
                     } else {
-                        openWithOtherApp();
+                        openOtherWithHint();
                     }
                 });
                 return;
@@ -709,7 +745,7 @@ public class FileActivity extends AppCompatActivity {
                 runOnUiThread(() -> {
                     progress.setVisibility(View.GONE);
                     if (rtf == null) {
-                        openWithOtherApp();
+                        openOtherWithHint();
                         return;
                     }
                     String text = FileOpener.extractRtfText(rtf);
@@ -717,7 +753,7 @@ public class FileActivity extends AppCompatActivity {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(text),
                                 LocalAssetServer.HTML_BASE_URL);
                     } else {
-                        openWithOtherApp();
+                        openOtherWithHint();
                     }
                 });
                 return;
@@ -732,7 +768,7 @@ public class FileActivity extends AppCompatActivity {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(text),
                                 LocalAssetServer.HTML_BASE_URL);
                     } else {
-                        openWithOtherApp();
+                        openOtherWithHint();
                     }
                 });
                 return;
@@ -747,7 +783,7 @@ public class FileActivity extends AppCompatActivity {
                         FileOpener.showHtml(webView, FileOpener.textToHtml(text),
                                 LocalAssetServer.HTML_BASE_URL);
                     } else {
-                        openWithOtherApp();
+                        openOtherWithHint();
                     }
                 });
                 return;
@@ -756,10 +792,13 @@ public class FileActivity extends AppCompatActivity {
             // 纯文本 / 网页文件：读出来直接显示（这类文件支持在线编辑）
             if (FileOpener.isPlainText(mime, ext) && copy != null) {
                 final String content = FileOpener.readText(copy);
+                // v1.2.0：HTML 隔离副本的复制与编码放到后台线程（之前在主线程做，大网页会明显卡顿）
+                final boolean htmlIsolated = content != null && FileOpener.isHtml(mime, ext)
+                        && prepareHtmlPreview(copy);
                 runOnUiThread(() -> {
                     progress.setVisibility(View.GONE);
                     if (content == null) {
-                        openWithOtherApp();
+                        openOtherWithHint();
                         return;
                     }
                     // 记住内容和"这是文本"标记，编辑功能要用
@@ -772,7 +811,7 @@ public class FileActivity extends AppCompatActivity {
                         // v1.1.0 安全整改：先把这份 HTML 单独复制到隔离目录 cache/qc_html，
                         // 只通过虚拟 HTTPS 来源 /html/ 加载——它读不到其它缓存文件，更读不到本地文件；
                         // 里面的脚本、表单、外链都按不可信网页对待（外链跳转交给浏览页打开）。
-                        if (prepareHtmlPreview(copy)) {
+                        if (htmlIsolated) {
                             isHtmlFile = true;
                             htmlBaseUrl = LocalAssetServer.HTML_BASE_URL;
                             // HTML 才有"手机/电脑模式"切换
@@ -797,6 +836,15 @@ public class FileActivity extends AppCompatActivity {
                 openWithOtherApp();
             });
         }).start();
+    }
+
+    /** 解析失败或超出安全阈值：先提示用户，再转交其它应用打开（v1.2.0） */
+    private void openOtherWithHint() {
+        try {
+            Toast.makeText(this, FileOpener.MSG_PARSE_LIMIT, Toast.LENGTH_LONG).show();
+        } catch (Exception ignored) {
+        }
+        openWithOtherApp();
     }
 
     // ============================================================
@@ -1039,6 +1087,9 @@ public class FileActivity extends AppCompatActivity {
             pendingRender = true;
             // 兜底：万一系统没转（用户锁了方向），到点也得把页面渲染出来
             webView.postDelayed(() -> {
+                if (webView == null) {
+                    return;
+                }
                 if (pendingRender) {
                     pendingRender = false;
                     if (!editMode) {

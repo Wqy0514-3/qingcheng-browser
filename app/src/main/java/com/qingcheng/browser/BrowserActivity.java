@@ -176,6 +176,12 @@ public class BrowserActivity extends AppCompatActivity {
     // 最近一次加载的网址，出错重试时要用
     private String lastUrl = "";
 
+    // ---------- 电脑版布局自检的延迟任务（v1.2.0 阶段 2） ----------
+    // 以前每次 onPageFinished 都往 WebView 里丢 3 个匿名 Runnable（500/2000/5000ms），
+    // 页面切走或窗口销毁时没法取消，旧的还在后台对旧页面跑 JS。
+    // 现在统一记下来，切页 / 销毁时逐个 removeCallbacks。
+    private final java.util.List<Runnable> desktopCheckTasks = new java.util.ArrayList<>();
+
     // ---------- 加载看门狗（v1.0.36） ----------
     // 网页有时候会「卡在 30% / 40% 一直转」：服务器握手失败、某个资源永远不返回、
     // 证书有问题被内核静默拒绝……这些情况下 onPageFinished 根本不会来，
@@ -675,6 +681,10 @@ public class BrowserActivity extends AppCompatActivity {
                 }
                 // 顶部网址框跟着显示新的网址
                 refreshUrlBar(url);
+                // v1.2.0：进入新页面，先把上一页排队的布局自检和视口延迟注入全部作废，
+                // 免得旧页面的定时任务在新页面上乱跑
+                cancelDesktopChecks(view);
+                DesktopFit.beginPage(view);
                 // 电脑版：尽早把视口改成电脑宽度，页面才能按电脑窗口宽度排版。
                 // 这里连续注入几次（页面解析过程中 DOM 会反复重建）
                 injectDesktopViewportWithRetry(view);
@@ -1290,15 +1300,32 @@ public class BrowserActivity extends AppCompatActivity {
      * 页面：补注入并重新适配即可，不再整页重载，避免重复请求和滚动位置丢失。
      */
     private void checkDesktopLayout(final WebView view, final String finishedUrl) {
+        if (view == null) {
+            return;
+        }
+        // 先取消上一页还没执行的自检任务（同一时间只保留当前页面的这一组）
+        cancelDesktopChecks(view);
         for (long delay : new long[]{500, 2000, 5000}) {
-            view.postDelayed(() -> {
+            final Runnable task = () -> {
                 String now = view.getUrl();
                 if (finishedUrl != null && now != null && !finishedUrl.equals(now)) {
                     return; // 用户已经去了别的页面，不打扰新页面
                 }
                 DesktopFit.verify(view);
-            }, delay);
+            };
+            desktopCheckTasks.add(task);
+            view.postDelayed(task, delay);
         }
+    }
+
+    /** 取消上一页排队的电脑版布局自检任务（切页 / 销毁时调用，v1.2.0） */
+    private void cancelDesktopChecks(WebView view) {
+        if (view != null) {
+            for (Runnable r : desktopCheckTasks) {
+                view.removeCallbacks(r);
+            }
+        }
+        desktopCheckTasks.clear();
     }
 
     /**
@@ -1362,7 +1389,7 @@ public class BrowserActivity extends AppCompatActivity {
 
     /** 真正开始加载首页（电脑版先把缩放定好、并暂时藏起来） */
     private void startFirstLoad(String url) {
-        if (firstPageStarted) {
+        if (firstPageStarted || webView == null) {
             return;
         }
         firstPageStarted = true;
@@ -1387,7 +1414,7 @@ public class BrowserActivity extends AppCompatActivity {
             return;
         }
         DesktopFit.waitDesktopLayout(webView, () -> {
-            if (!firstPaintPending) {
+            if (!firstPaintPending || webView == null) {
                 return;
             }
             firstPaintPending = false;
@@ -1578,6 +1605,9 @@ public class BrowserActivity extends AppCompatActivity {
 
     /** 真正按当前模式加载页面（强制不读缓存，加载完恢复） */
     private void loadForMode(String url) {
+        if (webView == null || url == null) {
+            return;
+        }
         webView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
         needRestoreCache = true;
         // 切到电脑版：和首屏一样先藏起来，等按电脑宽度排好版再显示，
@@ -1595,10 +1625,10 @@ public class BrowserActivity extends AppCompatActivity {
     /** 转屏完成后把挂起的加载补上 */
     private void flushPendingModeLoad() {
         String url = pendingModeUrl;
-        if (url == null) {
+        pendingModeUrl = null;
+        if (url == null || webView == null) {
             return;
         }
-        pendingModeUrl = null;
         loadForMode(url);
     }
 
@@ -3582,8 +3612,16 @@ public class BrowserActivity extends AppCompatActivity {
         if (videoFullscreen) {
             exitVideoFullscreen();
         }
-        // 停掉加载看门狗，避免 Activity 已销毁后还去碰进度条
+        // 停掉加载看门狗，避免 Activity 已销毁后还去碰进度条和 WebView
         loadHandler.removeCallbacksAndMessages(null);
+        // v1.2.0：下载看门狗和电脑版布局自检的延迟任务也一并作废
+        watchdogHandler.removeCallbacksAndMessages(null);
+        watchdogRunning = false;
+        firstPaintPending = false;
+        if (webView != null) {
+            cancelDesktopChecks(webView);
+            DesktopFit.cancelPending(webView);
+        }
         // 还挂着的麦克风/摄像头授权请求直接回绝，别让网页内核一直等答复
         if (capturePermission != null) {
             capturePermission.cancelPending();
@@ -3713,13 +3751,18 @@ public class BrowserActivity extends AppCompatActivity {
         }
         // 电脑版：屏幕转完、WebView 拿到新的宽度之后再适配一次，
         // 保证页面始终整页铺满，不会因为旋转时机只显示一部分
-        if (appliedDesktop && webView != null) {
-            webView.postDelayed(() -> {
+        final WebView w = webView;
+        if (appliedDesktop && w != null) {
+            w.postDelayed(() -> {
+                // v1.2.0：窗口已销毁或 WebView 已被换掉，不再对旧实例做转屏适配
+                if (webView != w) {
+                    return;
+                }
                 // 转屏后可用宽度变了，初始缩放要按新宽度重设一次
                 // （页面随后重新加载时第一帧就是对的）
-                DesktopFit.applyInitialScale(webView);
-                injectDesktopViewport(webView);
-                DesktopFit.fitWithRetry(webView);
+                DesktopFit.applyInitialScale(w);
+                injectDesktopViewport(w);
+                DesktopFit.fitWithRetry(w);
             }, 150);
         }
         // 切换模式时因为要转屏而挂起的页面，转完立刻加载

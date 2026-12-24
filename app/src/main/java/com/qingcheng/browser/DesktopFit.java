@@ -105,6 +105,66 @@ public final class DesktopFit {
     private static final java.util.WeakHashMap<WebView, Integer> LAST_SCALE =
             new java.util.WeakHashMap<>();
 
+    // ------------------------------------------------------------
+    //  页面代次（v1.2.0 阶段 2）：切换页面 / 销毁时作废上一页遗留的延迟任务
+    // ------------------------------------------------------------
+    /**
+     * 每个 WebView 当前页面的代次编号。
+     * 每次 onPageStarted（beginPage）或销毁（cancelPending）都会让编号变化/失效，
+     * 上一页 postDelayed 出去的注入、适配、首帧轮询发现代次对不上就什么都不做，
+     * 避免页面切走后还在对旧 WebView 跑脚本、拖慢新页面加载。
+     */
+    private static final java.util.WeakHashMap<WebView, int[]> PAGE_TOKEN =
+            new java.util.WeakHashMap<>();
+    private static int sNextToken = 1;
+
+    private static int tokenOf(WebView view) {
+        synchronized (PAGE_TOKEN) {
+            int[] t = PAGE_TOKEN.get(view);
+            if (t == null || t[0] <= 0) {
+                t = new int[]{sNextToken++};
+                PAGE_TOKEN.put(view, t);
+            }
+            return t[0];
+        }
+    }
+
+    /** 新页面开始加载时调用：让上一页登记的延迟任务全部失效 */
+    public static void beginPage(WebView view) {
+        if (view == null) {
+            return;
+        }
+        synchronized (PAGE_TOKEN) {
+            int[] t = PAGE_TOKEN.get(view);
+            if (t == null) {
+                PAGE_TOKEN.put(view, new int[]{sNextToken++});
+            } else {
+                t[0] = sNextToken++;
+            }
+        }
+    }
+
+    /** 销毁 WebView 前调用：作废所有未执行的延迟任务，并释放静态引用 */
+    public static void cancelPending(WebView view) {
+        if (view == null) {
+            return;
+        }
+        synchronized (PAGE_TOKEN) {
+            int[] t = PAGE_TOKEN.get(view);
+            if (t != null) {
+                t[0] = -1;
+            }
+            PAGE_TOKEN.remove(view);
+        }
+    }
+
+    private static boolean isCurrent(WebView view, int token) {
+        synchronized (PAGE_TOKEN) {
+            int[] t = PAGE_TOKEN.get(view);
+            return token > 0 && t != null && t[0] == token;
+        }
+    }
+
     /**
      * 按当前实测宽度给 WebView 设好初始缩放（电脑模式用）。
      *
@@ -295,9 +355,15 @@ public final class DesktopFit {
             return;
         }
         injectViewport(view);
+        final int token = tokenOf(view);
         Handler h = new Handler(Looper.getMainLooper());
         for (long delay : new long[]{150, 600, 1500}) {
-            h.postDelayed(() -> injectViewport(view), delay);
+            h.postDelayed(() -> {
+                // 页面已切走或 WebView 已销毁：这次延迟注入直接作废
+                if (isCurrent(view, token)) {
+                    injectViewport(view);
+                }
+            }, delay);
         }
     }
 
@@ -359,9 +425,14 @@ public final class DesktopFit {
             return;
         }
         fit(view);
+        final int token = tokenOf(view);
         Handler h = new Handler(Looper.getMainLooper());
         for (long delay : new long[]{180, 700}) {
-            h.postDelayed(() -> fit(view), delay);
+            h.postDelayed(() -> {
+                if (isCurrent(view, token)) {
+                    fit(view);
+                }
+            }, delay);
         }
     }
 
@@ -439,9 +510,13 @@ public final class DesktopFit {
         }
         // 明显小于电脑布局宽度（七成以下）就说明注入没生效
         final int minOk = (int) (LAYOUT_WIDTH * 0.7f);
+        final int token = tokenOf(view);
         view.evaluateJavascript(
                 "(function(){return (document.documentElement&&document.documentElement.clientWidth)||0;})()",
                 value -> {
+                    if (!isCurrent(view, token)) {
+                        return;   // 页面已切换，旧页面的自检结果不要
+                    }
                     try {
                         double w = Double.parseDouble(value == null ? "0"
                                 : value.replace("\"", "").trim());
@@ -506,12 +581,14 @@ public final class DesktopFit {
         }
         final Handler h = new Handler(Looper.getMainLooper());
         final long deadline = System.currentTimeMillis() + 1800;
-        pollDesktopLayout(view, onReady, h, deadline);
+        // 记下当前页面代次：页面切走后轮询立即结束（回调照常执行，绝不把页面一直藏着）
+        pollDesktopLayout(view, onReady, h, deadline, tokenOf(view));
     }
 
     private static void pollDesktopLayout(final WebView view, final Runnable onReady,
-                                          final Handler h, final long deadline) {
-        if (view == null) {
+                                          final Handler h, final long deadline,
+                                          final int token) {
+        if (view == null || !isCurrent(view, token)) {
             onReady.run();
             return;
         }
@@ -520,6 +597,10 @@ public final class DesktopFit {
                 + "return d?(d.clientWidth||0):0;})()";
         try {
             view.evaluateJavascript(probe, value -> {
+                if (!isCurrent(view, token)) {
+                    onReady.run();   // 页面已切换：结束等待，显示页面
+                    return;
+                }
                 double w = 0;
                 try {
                     w = Double.parseDouble(value == null ? "0"
@@ -530,7 +611,7 @@ public final class DesktopFit {
                     onReady.run();
                     return;
                 }
-                h.postDelayed(() -> pollDesktopLayout(view, onReady, h, deadline), 110);
+                h.postDelayed(() -> pollDesktopLayout(view, onReady, h, deadline, token), 110);
             });
         } catch (Throwable t) {
             // WebView 正在销毁或内核不可用：立即显示页面，别把内容一直藏着

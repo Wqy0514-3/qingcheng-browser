@@ -1018,6 +1018,10 @@ public class MainActivity extends AppCompatActivity {
                     Toast.LENGTH_SHORT).show();
         });
 
+        // 诊断信息（v1.3.0 阶段 3）：版本 / WebView 内核 / 电脑模式配置 / 鼠标状态机
+        findViewById(R.id.row_diag).setOnClickListener(v ->
+                startActivity(new Intent(this, DiagActivity.class)));
+
         // 关于青橙：跳到关于页（开发者信息、邮箱、官网）
         findViewById(R.id.row_about).setOnClickListener(v ->
                 startActivity(new Intent(this, AboutActivity.class)));

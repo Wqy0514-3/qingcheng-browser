@@ -4,6 +4,25 @@
 
 更早的 1.0.1~1.0.3 未做记录。
 
+## v1.3.0 (74)
+架构整理与自动化测试版：完成《1.1.0 源码整改方案》剩余全部阶段——阶段 3（`DesktopProfile` 统一电脑模式配置、首屏适配、鼠标状态机、诊断页）、
+阶段 4（拆分 `BrowserActivity` / `FileActivity` / `FileOpener`）、阶段 5（零依赖自动化测试 70 项），
+另加 `QCBlob` 接收的 dataURL 大小上限和图片查看页双击「适应屏幕 / 原始大小」切换。电脑模式行为、单 WebView、轻量化设计保持不变，未新增第三方依赖。
+本版仍不包含正式 Release 签名（沿用调试证书）。
+
+- 架构：电脑模式身份参数收口到 `core/DesktopSpec` + `DesktopProfile` 一处（视口 1600px · Chrome 120.0.0.0 · Windows 15.0.0 · 平台 x86/64 · UA · `Sec-CH-UA-*` · viewport 声明 · 模拟屏幕 1600×900），
+  `DesktopFit` / `DesktopFingerprint` / `DesktopHtml` / `BrowserActivity` / `FileActivity` 全部改为从这里取值，不再各自硬编码
+- 架构：`DeskMouse` 的布尔标记组合改为 `core/DeskStateMachine` 显式状态机（IDLE / PRESSED / DRAG_CURSOR / SELECTING / TWO_PENDING / TWO_SCROLL / TWO_PINCH），行为与旧版一致
+- 新增：诊断信息页（设置 → 关于 → 诊断信息，`DiagActivity` + `core/DiagnosticReport`），展示版本 / 设备屏幕 / WebView 内核 / 电脑模式统一配置 / 首屏适配 / 鼠标状态机最近状态 / 更新与安全策略，全部只读本机、不上传
+- 架构：拆出 `core/` 纯 Java 包 14 个类（`BlobCodec`、`ZipGuard`、`DocumentTextExtractor`、`PdfBudget`、`ImageBudget`、`ImageHtml`、`DownloadNaming`、`PreviewRedirectPolicy`、`FormBookCodec`、`UpdatePolicy`、`DeskStateMachine`、`DesktopSpec`、`B64`、`DiagnosticReport`）以及 `BlobChannel`、`DocxBridge`；
+  `FileOpener` 由 1114 行降到 663 行，`BrowserActivity` 由 3484 行降到 3170 行，`FileActivity` 由 1311 行降到 1265 行
+- 安全：`QCBlob.receive(payload)` 加两道 Native 端大小闸（解析前 payload ≤ 28MB+64KB；取出 data 后 dataURL ≤ 28MB，且必须 `data:` 开头；解码字节 ≤ 20MB），超限提示「内容超过 20 MB，暂不支持这种方式保存」，不再只依赖网页 JS 侧检查
+- 体验：图片查看页支持双击切换「适应屏幕 / 原始大小（1:1）」，兼容不派发 `dblclick` 的老内核（自行识别 350ms 内两次轻点），右上角提示当前模式
+- 测试：新增零依赖自测 `app/src/test/java/com/qingcheng/browser/QCSelfTest.java` 与 Gradle 任务 `qcSelfTest`（JDK 自带编译器 + 反射调用，不引 JUnit），覆盖 15 个模块共 **70 项**（ZipGuard / 文档文本提取 / PDF 像素预算 / 图片预算 / 更新策略 / FormBook 迁移 / Previewer 重定向 / BlobCodec / 下载命名 / 鼠标状态机 / DesktopSpec / DesktopFingerprint / DiagnosticReport 等）
+- 修复：`ZipGuard` 压缩率守卫对带数据描述符的 zip 条目（`getCompressedSize()` 返回 -1）失效 —— 内部改用计数流统计实际读取的压缩字节兜底
+- 修复：RTF 文本提取吞掉控制字后的分隔空格，导致 `\deff0 Hello` 变成 `ello`
+- 文档：新增 `docs/v1.3.0-architecture-split-tests.md`（统一参数表、状态表、拆分清单、70 项自测说明、模拟器回归记录与风险）
+
 ## v1.2.0 (73)
 稳定性与性能第二版：完成《1.1.0 源码整改方案》的阶段 2（任务 6 文件解析保护、任务 7 更新检查加固、任务 8 WebView 性能与生命周期），
 并修复验收中发现的「大尺寸图片预览全黑」。电脑模式、单 WebView、轻量化设计均保持不变，未新增第三方依赖。

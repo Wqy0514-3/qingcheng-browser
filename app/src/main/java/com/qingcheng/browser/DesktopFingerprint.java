@@ -1,5 +1,7 @@
 package com.qingcheng.browser;
 
+import com.qingcheng.browser.core.DesktopSpec;
+
 /**
  * 电脑模式的「桌面身份」伪装（v1.0.39）。
  *
@@ -77,7 +79,8 @@ public final class DesktopFingerprint {
                 + "try{delete Document.prototype.ontouchstart;}catch(e){}"
                 + "try{delete Window.prototype.ontouchstart;}catch(e){}"
                 // ---- 4) 屏幕尺寸：按电脑窗口给（手机是几百，这里给上千）----
-                + "var SW=1600,SH=900;"
+                // v1.3.0：数值统一来自 core.DesktopSpec（与 UA / Client Hints / viewport 同源）
+                + "var SW=" + DesktopSpec.SCREEN_WIDTH + ",SH=" + DesktopSpec.SCREEN_HEIGHT + ";"
                 + "def(Screen.prototype,'width',function(){return SW;});"
                 + "def(Screen.prototype,'height',function(){return SH;});"
                 + "def(Screen.prototype,'availWidth',function(){return SW;});"
@@ -112,17 +115,18 @@ public final class DesktopFingerprint {
                 // 部分 WebView 没有 navigator.userAgentData；若直接跳过，页面会把“缺失”
                 // 当成旧版移动浏览器。这里统一注入 mobile:false / platform:'Windows'。
                 + "try{"
-                + "var B=[{brand:'Chromium',version:'120'},{brand:'Google Chrome',version:'120'},"
-                + "{brand:'Not_A Brand',version:'24'}];"
-                + "var F=[{brand:'Chromium',version:'120.0.0.0'},"
-                + "{brand:'Google Chrome',version:'120.0.0.0'},{brand:'Not_A Brand',version:'24.0.0.0'}];"
+                + "var brandShort=" + DesktopSpec.brandsJs(false) + ";"
+                + "var brandFull=" + DesktopSpec.brandsJs(true) + ";"
                 + "def(Navigator.prototype,'userAgentData',function(){return{"
-                + "brands:B,mobile:false,platform:'Windows',"
+                + "brands:brandShort,mobile:false,platform:" + jsStr(DesktopSpec.PLATFORM) + ","
                 + "getHighEntropyValues:function(){return Promise.resolve({"
-                + "architecture:'x86',bitness:'64',brands:B,fullVersionList:F,"
-                + "mobile:false,model:'',platform:'Windows',platformVersion:'15.0.0',"
-                + "uaFullVersion:'120.0.0.0'});},"
-                + "toJSON:function(){return{brands:B,mobile:false,platform:'Windows'};}"
+                + "architecture:" + jsStr(DesktopSpec.ARCH) + ",bitness:" + jsStr(DesktopSpec.BITNESS)
+                + ",brands:brandShort,fullVersionList:brandFull,"
+                + "mobile:false,model:" + jsStr(DesktopSpec.MODEL) + ",platform:" + jsStr(DesktopSpec.PLATFORM)
+                + ",platformVersion:" + jsStr(DesktopSpec.PLATFORM_VERSION) + ","
+                + "uaFullVersion:" + jsStr(DesktopSpec.CHROME_FULL) + "});},"
+                + "toJSON:function(){return{brands:brandShort,mobile:false,platform:"
+                + jsStr(DesktopSpec.PLATFORM) + "};}"
                 + "};});"
                 + "}catch(e){}"
                 // ---- 9) v1.0.41：兜底提前接管视口 ----
@@ -132,7 +136,7 @@ public final class DesktopFingerprint {
                 // 正常走过 HTML 改写的页面里这条 meta 已经是对的，这里什么都不改。
                 + "try{"
                 + "if(window.top===window){"
-                + "var want='width=1600, user-scalable=yes';"
+                + "var want=" + jsStr(DesktopSpec.viewportContent()) + ";"
                 + "var vpEnsure=function(){try{"
                 + "if(window.__qcDesktopOff)return;"
                 + "var head=document.head;if(!head)return;"
@@ -160,6 +164,14 @@ public final class DesktopFingerprint {
                 + "try{if(vpObs)vpObs.disconnect();}catch(e){}},3000);"
                 + "}"
                 + "}catch(e){}";
+    }
+
+    /** 把字符串转成单引号 JS 字符串字面量（只用于内部固定配置，仍做基本转义） */
+    private static String jsStr(String s) {
+        if (s == null) {
+            return "''";
+        }
+        return "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "") + "'";
     }
 
     /**

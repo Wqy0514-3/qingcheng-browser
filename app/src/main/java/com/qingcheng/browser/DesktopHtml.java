@@ -22,6 +22,8 @@ import java.util.Map;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
 
+import com.qingcheng.browser.core.DesktopSpec;
+
 /**
  * 电脑模式下，把「主文档 HTML」在送进内核解析之前改成电脑版的样子。
  *
@@ -133,20 +135,15 @@ public final class DesktopHtml {
             //   但内核能边下边显示，首屏快得多（实测慢速页面首屏 3.3 秒 → 0.24 秒）。
             //   万一服务器不认（照样给 gzip），下面也能正常解开，只是没有长度而已。
             conn.setRequestProperty("Accept-Encoding", "identity");
-            // 客户端提示头伪装成 Windows 桌面 Chrome：
+            // 客户端提示头伪装成 Windows 桌面 Chrome（v1.3.0：统一取自 DesktopSpec，与 UA / JS 同源）：
             // 内核默认会发 Sec-CH-UA-Mobile: ?1，很多网站据此直接下发手机版页面
-            conn.setRequestProperty("Sec-CH-UA-Mobile", "?0");
-            conn.setRequestProperty("Sec-CH-UA-Platform", "\"Windows\"");
-            conn.setRequestProperty("Sec-CH-UA-Platform-Version", "\"15.0.0\"");
-            conn.setRequestProperty("Sec-CH-UA-Arch", "\"x86\"");
-            conn.setRequestProperty("Sec-CH-UA-Bitness", "\"64\"");
-            conn.setRequestProperty("Sec-CH-UA-Model", "\"\"");
-            conn.setRequestProperty("Sec-CH-UA",
-                    "\"Chromium\";v=\"120\", \"Google Chrome\";v=\"120\", \"Not_A Brand\";v=\"24\"");
-            conn.setRequestProperty("Sec-CH-UA-Full-Version", "\"120.0.0.0\"");
-            conn.setRequestProperty("Sec-CH-UA-Full-Version-List",
-                    "\"Chromium\";v=\"120.0.0.0\", \"Google Chrome\";v=\"120.0.0.0\", \"Not_A Brand\";v=\"24.0.0.0\"");
-            conn.setRequestProperty("Sec-CH-UA-WoW64", "?0");
+            for (String[] hint : DesktopSpec.clientHintHeaders()) {
+                try {
+                    conn.setRequestProperty(hint[0], hint[1]);
+                } catch (Throwable ignored) {
+                    // 个别受限头设置失败不影响其它头
+                }
+            }
 
             int code = conn.getResponseCode();
             String reason = conn.getResponseMessage();

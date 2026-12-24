@@ -57,9 +57,20 @@ public final class DesktopFit {
      *   一屏能看到更多内容——这才是真的"像电脑"。
      *   1600 也正好接近 1920 显示器上浏览器窗口的可视宽度。
      *
-     *   想再小/再大就只改这一个数：数值越大，页面内容看起来越小。
+     *   想再小/再大就只改一个数：统一在 DesktopProfile / core.DesktopSpec 里改，这里只是引用。
      */
-    public static final int LAYOUT_WIDTH = 1600;
+    public static final int LAYOUT_WIDTH = DesktopProfile.VIEWPORT_WIDTH;
+
+    // ---------- 诊断页用的运行期状态（v1.3.0 阶段 3） ----------
+    private static volatile int diagScalePercent = 0;   // 最近一次设的初始缩放
+    private static volatile int diagLayoutWidth = -1;   // 最近一次自检量到的布局宽度
+
+    /** 诊断页展示：初始缩放与最近量到的布局宽度 */
+    static String diagnosticsSummary() {
+        String scale = diagScalePercent > 0 ? diagScalePercent + "%" : "未设置";
+        String width = diagLayoutWidth >= 0 ? diagLayoutWidth + "px" : "尚未检测";
+        return "初始缩放 " + scale + " · 最近布局宽度 " + width;
+    }
 
     private DesktopFit() {
     }
@@ -89,16 +100,36 @@ public final class DesktopFit {
         }
         int px = view.getWidth();
         if (px <= 0) {
-            return 0;
+            // v1.3.0 首屏适配：WebView 还没布局（getWidth()==0）时，电脑版是强制横屏的，
+            // 用屏幕长边估算可用宽度，让加载前就能把初始缩放定下来。
+            return estimateInitialScalePercent(view.getContext());
         }
         float density = view.getResources().getDisplayMetrics().density;
         if (density <= 0) {
             return 0;
         }
         float cssWidth = px / density;
-        int pct = Math.round(cssWidth / LAYOUT_WIDTH * 100f);
-        // 下限 25% 是 Chromium 的缩放下限；上限 100% 表示屏幕比 1280 还宽
-        return Math.max(25, Math.min(100, pct));
+        return DesktopProfile.initialScalePercent(cssWidth);
+    }
+
+    /**
+     * 首屏适配（v1.3.0）：还没量到 WebView 实际宽度时，按屏幕长边（横屏方向）估算初始缩放。
+     * 比例 = 屏幕长边 dp / 1600，clamp 到 25..100；拿不到资源时返回 0。
+     */
+    public static int estimateInitialScalePercent(Context ctx) {
+        if (ctx == null) {
+            return 0;
+        }
+        try {
+            android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            if (dm == null || dm.density <= 0f) {
+                return 0;
+            }
+            float longSide = Math.max(dm.widthPixels, dm.heightPixels) / dm.density;
+            return DesktopProfile.initialScalePercent(longSide);
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     /** 记住每个 WebView 上次设的初始缩放百分比（WebView 没有 getInitialScale） */
@@ -184,6 +215,7 @@ public final class DesktopFit {
             return;
         }
         LAST_SCALE.put(view, pct);
+        diagScalePercent = pct;
         view.setInitialScale(pct);
     }
 
@@ -213,7 +245,7 @@ public final class DesktopFit {
      *   补一个低频轮询兜底（页面稳定后每秒一次 querySelector，开销可以忽略）。
      */
     public static String viewportJs() {
-        String want = "width=" + LAYOUT_WIDTH + ", user-scalable=yes";
+        String want = DesktopProfile.viewportContent();
         return "(function(){try{"
                 // 手机模式下已经被关掉：不再接管（用户切回手机版时置位）
                 + "if(window.__qcDesktopOff){return;}"
@@ -393,8 +425,7 @@ public final class DesktopFit {
 
     /** 电脑版要用的 viewport 声明（只写宽度，缩放交给 View 级的 setInitialScale） */
     private static String viewportMeta() {
-        return "<meta name=\"viewport\" content=\"width=" + LAYOUT_WIDTH
-                + ", user-scalable=yes\">";
+        return DesktopProfile.viewportMeta();
     }
 
     // ============================================================
@@ -520,6 +551,9 @@ public final class DesktopFit {
                     try {
                         double w = Double.parseDouble(value == null ? "0"
                                 : value.replace("\"", "").trim());
+                        if (w > 0) {
+                            diagLayoutWidth = (int) w;
+                        }
                         if (w > 0 && w < minOk) {
                             injectViewport(view);
                             fit(view);
@@ -545,6 +579,8 @@ public final class DesktopFit {
         // 清掉记住的缩放值：手机版会显式设 100%，
         // 不清的话下次切回电脑版可能因为"值没变"而漏设
         LAST_SCALE.remove(view);
+        diagScalePercent = 0;
+        diagLayoutWidth = -1;
         view.evaluateJavascript("(function(){try{"
                 + "window.__qcDesktopOff=1;"
                 + "window.__qcDesktopGuard=0;"

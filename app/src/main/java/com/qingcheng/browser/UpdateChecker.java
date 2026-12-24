@@ -3,6 +3,8 @@ package com.qingcheng.browser;
 import android.app.DownloadManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
+
+import com.qingcheng.browser.core.UpdatePolicy;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -49,9 +51,7 @@ public class UpdateChecker {
 
     // ==================== 更新链路安全约束（v1.2.0 阶段 2） ====================
     /** 只信任这些自己控制的域名（版本接口与 APK 下载地址都必须落在白名单内） */
-    private static final String[] ALLOWED_HOSTS = {
-            "www.myqykj.com", "myqykj.com", "www.qy69.cn", "qy69.cn"
-    };
+    private static final String[] ALLOWED_HOSTS = UpdatePolicy.ALLOWED_HOSTS;
     /** version.json 响应体最大字节数，防止被劫持后灌超大响应拖垮内存 */
     private static final int MAX_JSON_BYTES = 64 * 1024;
     /** 最多跟随几次重定向（每一跳都重新校验 HTTPS + 域名白名单） */
@@ -109,18 +109,9 @@ public class UpdateChecker {
         }, "qc-update-check").start();
     }
 
-    /** 域名是不是受信任的自家域名（精确匹配，不做后缀通配） */
+    /** 域名是不是受信任的自家域名（规则见 core.UpdatePolicy，纯 Java 可测） */
     private static boolean isAllowedHost(String host) {
-        if (host == null) {
-            return false;
-        }
-        String h = host.toLowerCase(Locale.ROOT);
-        for (String allowed : ALLOWED_HOSTS) {
-            if (allowed.equals(h)) {
-                return true;
-            }
-        }
-        return false;
+        return UpdatePolicy.isAllowedHost(host);
     }
 
     /**
@@ -128,86 +119,22 @@ public class UpdateChecker {
      * requireApk=true 时还要求路径以 .apk 结尾（APK 下载地址专用）。
      */
     static boolean isAllowedHttpsUrl(String urlStr, boolean requireApk) {
-        if (urlStr == null || urlStr.isEmpty() || urlStr.length() > 512) {
-            return false;
-        }
-        try {
-            URL u = new URL(urlStr);
-            if (!"https".equalsIgnoreCase(u.getProtocol())) {
-                return false;
-            }
-            if (!isAllowedHost(u.getHost())) {
-                return false;
-            }
-            if (u.getUserInfo() != null) {
-                return false;
-            }
-            if (requireApk) {
-                String path = u.getPath();
-                if (path == null || !path.toLowerCase(Locale.ROOT).endsWith(".apk")) {
-                    return false;
-                }
-            }
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+        return UpdatePolicy.isAllowedHttpsUrl(urlStr, requireApk);
     }
 
     /** 是不是合法的 SHA-256 十六进制串（64 位） */
     static boolean isSha256Hex(String s) {
-        if (s == null || s.length() != 64) {
-            return false;
-        }
-        for (int i = 0; i < 64; i++) {
-            char c = s.charAt(i);
-            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-            if (!hex) {
-                return false;
-            }
-        }
-        return true;
+        return UpdatePolicy.isSha256Hex(s);
     }
 
     /** 读取输入流，超过 maxBytes 返回 null；无论成功失败都关闭流 */
     private static byte[] readLimited(InputStream in, int maxBytes) throws java.io.IOException {
-        if (in == null) {
-            return null;
-        }
-        try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int len;
-            while ((len = in.read(buf)) > 0) {
-                if (bos.size() + len > maxBytes) {
-                    return null;
-                }
-                bos.write(buf, 0, len);
-            }
-            return bos.toByteArray();
-        } finally {
-            try {
-                in.close();
-            } catch (Exception ignored) {
-            }
-        }
+        return UpdatePolicy.readLimited(in, maxBytes);
     }
 
     /** 清洗服务器给的文件名：去掉路径成分/危险字符，过长截断，保证以 .apk 结尾 */
     private static String sanitizeApkName(String raw, String versionName) {
-        String s = raw == null ? "" : raw.trim();
-        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
-        if (slash >= 0) {
-            s = s.substring(slash + 1);
-        }
-        s = s.replaceAll("[\\x00-\\x1f\\\\/:*?\"<>|]", "_");
-        if (s.length() > 80) {
-            s = s.substring(s.length() - 80);
-        }
-        if (s.isEmpty() || s.startsWith(".") || !s.toLowerCase(Locale.ROOT).endsWith(".apk")) {
-            s = "青橙浏览器-v" + versionName + ".apk";
-        }
-        return s;
+        return UpdatePolicy.sanitizeApkName(raw, versionName);
     }
 
     /** 拉取并解析版本信息，失败返回 null（更新检查不该打扰用户） */

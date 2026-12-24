@@ -74,6 +74,9 @@ import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
+import com.qingcheng.browser.core.BlobCodec;
+import com.qingcheng.browser.core.DownloadNaming;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
@@ -107,15 +110,13 @@ public class BrowserActivity extends AppCompatActivity {
     // 打开页面时传入网址用的键名
     public static final String EXTRA_URL = "url";
 
-    // 电脑版（PC 端）浏览时伪装的浏览器标识：Windows + 桌面版 Chrome
-    private static final String DESKTOP_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+    // 电脑版（PC 端）浏览时伪装的浏览器标识统一由 DesktopProfile / core.DesktopSpec 提供（v1.3.0）
 
     // 电脑版按多宽的"电脑窗口"来布局：普通电脑浏览器窗口的逻辑宽度。
     // 具体数值和缩放逻辑都在 DesktopFit 里，网址页和 HTML 页共用同一份。
 
     private WebView webView;
+    private BlobChannel blobChannel;   // 网页 blob 内容 → 下载目录（v1.3.0 拆出）
     private ProgressBar progress;
     private View errorPanel;      // 自定义错误页
     private TextView tvErrorDesc;
@@ -601,7 +602,18 @@ public class BrowserActivity extends AppCompatActivity {
         // WebView 的下载回调拿不到（只有网址），所以让网页把名字报过来。
         webView.addJavascriptInterface(new LinkNameBridge(), "QCDownload");
         // blob:/data: 内容抓取通道：网页里 JS 生成的图片、文件都靠它传回来
-        webView.addJavascriptInterface(new BlobBridge(), "QCBlob");
+        blobChannel = new BlobChannel(new BlobChannel.Host() {
+            @Override
+            public void toast(String msg) {
+                uiToast(msg);
+            }
+
+            @Override
+            public void saveToDownloads(byte[] bytes, String name, String mime) {
+                saveBytesToDownloads(bytes, name, mime);
+            }
+        });
+        webView.addJavascriptInterface(blobChannel, BlobChannel.JS_NAME);
         // 按网站记住账号/密码/手机号（页面提交时问一句，下次自动填写）
         formFill = new FormFill(this, webView, prefs);
 
@@ -618,7 +630,7 @@ public class BrowserActivity extends AppCompatActivity {
                 // 也只能改变最终宽度，换不回已经生成的手机样式（v1.0.40 复现确认）。
                 // DesktopHtml 只改文档头，剩余字节继续流式交给内核，不等整份下载完。
                 if (prefs.isDesktopMode()) {
-                    return DesktopHtml.intercept(request, DESKTOP_UA);
+                    return DesktopHtml.intercept(request, DesktopProfile.userAgent());
                 }
                 return null;
             }
@@ -1187,11 +1199,11 @@ public class BrowserActivity extends AppCompatActivity {
             s.setSupportZoom(true);
             s.setBuiltInZoomControls(true);
             s.setDisplayZoomControls(false);  // 不显示屏幕上那个放大/缩小浮动按钮
-            s.setUserAgentString(DESKTOP_UA); // 伪装成电脑上的 Chrome
+            s.setUserAgentString(DesktopProfile.userAgent()); // 伪装成电脑上的 Chrome（统一配置）
             // 客户端提示头（Client Hints）也伪装成 Windows 桌面 Chrome。
             // 内核除了 UA 还会发 Sec-CH-UA-Mobile: ?1（手机），
             // 很多网站据此直接下发手机版页面——这是「电脑模式还是手机版」的一大来源。
-            applyDesktopUserAgentMetadata(s);
+            DesktopProfile.applyUserAgentMetadata(s);
             // 强制横屏
             forceOrientation(true);
         } else {
@@ -1202,7 +1214,7 @@ public class BrowserActivity extends AppCompatActivity {
             s.setBuiltInZoomControls(true);
             s.setDisplayZoomControls(false);
             s.setUserAgentString(null);      // null = 恢复系统默认（手机版）标识
-            clearUserAgentMetadata(s);       // 客户端提示头也恢复默认（手机）
+            DesktopProfile.clearUserAgentMetadata(s);       // 客户端提示头也恢复默认（手机）
             forceOrientation(false);
             // 初始缩放固定 100%（手机版页面的常规体验）
             webView.setInitialScale(100);
@@ -1241,55 +1253,6 @@ public class BrowserActivity extends AppCompatActivity {
             WebViewCompat.addDocumentStartJavaScript(webView, DesktopFingerprint.js(), rules);
         } catch (Throwable ignored) {
             // 个别内核不支持这个特性，忽略即可（还有兜底方案）
-        }
-    }
-
-    /**
-     * 把客户端提示头（Sec-CH-UA-*）也伪装成 Windows 桌面 Chrome。
-     *
-     * 现在的内核除了 UA 还会额外发一组"客户端提示"请求头，
-     * 其中 Sec-CH-UA-Mobile 会直接告诉服务器"这是手机"。
-     * 很多网站（尤其是大站）就是看这一个头决定给手机版还是电脑版页面，
-     * UA 伪装得再像，这一头漏了也照样给手机版。
-     */
-    private void applyDesktopUserAgentMetadata(WebSettings s) {
-        try {
-            androidx.webkit.UserAgentMetadata.Builder b =
-                    new androidx.webkit.UserAgentMetadata.Builder();
-            List<androidx.webkit.UserAgentMetadata.BrandVersion> brands = Arrays.asList(
-                    brand("Chromium", "120", "120.0.0.0"),
-                    brand("Google Chrome", "120", "120.0.0.0"),
-                    brand("Not_A Brand", "24", "24.0.0.0"));
-            b.setBrandVersionList(brands);
-            b.setPlatform("Windows");
-            b.setPlatformVersion("15.0.0");
-            b.setArchitecture("x86");
-            b.setBitness(64);
-            b.setModel("");
-            b.setMobile(false);
-            b.setWow64(false);
-            b.setFullVersion("120.0.0.0");
-            WebSettingsCompat.setUserAgentMetadata(s, b.build());
-        } catch (Throwable ignored) {
-            // 内核不支持就跳过（UA 伪装本身已经生效）
-        }
-    }
-
-    private androidx.webkit.UserAgentMetadata.BrandVersion brand(
-            String brand, String major, String full) {
-        return new androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
-                .setBrand(brand)
-                .setMajorVersion(major)
-                .setFullVersion(full)
-                .build();
-    }
-
-    /** 切回手机版时把客户端提示头恢复默认 */
-    private void clearUserAgentMetadata(WebSettings s) {
-        try {
-            WebSettingsCompat.setUserAgentMetadata(s, null);
-        } catch (Throwable ignored) {
-            // 恢复不了就算了（只影响这一组请求头）
         }
     }
 
@@ -2626,165 +2589,25 @@ public class BrowserActivity extends AppCompatActivity {
             final String dataUrl = url;
             final String given = name;
             new Thread(() -> {
-                Decoded d = decodeDataUrl(dataUrl);
+                BlobCodec.Decoded d = BlobCodec.decodeDataUrl(dataUrl);
                 if (!d.ok) {
                     uiToast(d.error);
                     return;
                 }
                 String mime = d.mime;
                 if (mime == null || mime.isEmpty() || "application/octet-stream".equals(mime)) {
-                    mime = sniffMime(d.bytes);
+                    mime = BlobCodec.sniffMime(d.bytes);
                 }
-                saveBytesToDownloads(d.bytes, buildSaveName(given, mime), mime);
+                String saveName = BlobCodec.buildSaveName(given, mime,
+                        BlobCodec.stamp(System.currentTimeMillis()));
+                saveBytesToDownloads(d.bytes, saveName, mime);
             }, "qc-data-save").start();
             return;
         }
 
-        // blob: 内容必须在网页里读出来
+        // blob: 内容必须在网页里读出来（JS 组装与回传通道见 BlobChannel）
         Toast.makeText(this, "正在读取内容，请稍候…", Toast.LENGTH_SHORT).show();
-        webView.evaluateJavascript(blobFetchJs(url, name), null);
-    }
-
-    /** 组装"网页里读取 blob 内容并回传"的 JS 代码 */
-    private String blobFetchJs(String url, String name) {
-        return "(function(){try{"
-                + "var u=" + JSONObject.quote(url) + ";"
-                + "var nm=" + JSONObject.quote(name == null ? "" : name) + ";"
-                + "var MAX=20*1024*1024;"
-                + "fetch(u).then(function(r){return r.blob();}).then(function(b){"
-                + "if(b.size>MAX){window.QCBlob.error('内容超过 20 MB，暂不支持这种方式保存');return;}"
-                + "var fr=new FileReader();"
-                + "fr.onload=function(){try{window.QCBlob.receive(JSON.stringify({name:nm,mime:b.type,data:fr.result}))}catch(e){}};"
-                + "fr.onerror=function(){try{window.QCBlob.error('读取内容失败')}catch(e){}};"
-                + "fr.readAsDataURL(b);"
-                + "}).catch(function(){try{window.QCBlob.error('读取内容失败，网页可能限制了访问')}catch(e){}});"
-                + "}catch(e){try{window.QCBlob.error('读取内容失败')}catch(e2){}}})();";
-    }
-
-    /** data: 链接的解码结果 */
-    private static class Decoded {
-        boolean ok;
-        String error;
-        byte[] bytes;
-        String mime;
-    }
-
-    /**
-     * 把 data:[mime][;base64],内容 解码成字节。
-     * 头部没写 mime 时会由调用方按文件头再猜一次。
-     */
-    private Decoded decodeDataUrl(String dataUrl) {
-        Decoded d = new Decoded();
-        if (dataUrl.length() > 48 * 1024 * 1024) {
-            d.error = "内容超过大小限制，无法保存";
-            return d;
-        }
-        int comma = dataUrl.indexOf(',');
-        if (comma < 5) {
-            d.error = "内容格式异常，无法保存";
-            return d;
-        }
-        String header = dataUrl.substring(5, comma);
-        String payload = dataUrl.substring(comma + 1);
-        String mime = header;
-        int semi = mime.indexOf(';');
-        if (semi >= 0) {
-            mime = mime.substring(0, semi);
-        }
-        boolean base64 = header.toLowerCase(Locale.ROOT).contains(";base64");
-        try {
-            if (base64) {
-                d.bytes = Base64.decode(payload, Base64.DEFAULT);
-            } else {
-                d.bytes = URLDecoder.decode(payload, "UTF-8").getBytes(StandardCharsets.UTF_8);
-            }
-        } catch (Exception e) {
-            d.error = "内容解码失败，无法保存";
-            return d;
-        }
-        if (d.bytes == null || d.bytes.length == 0) {
-            d.error = "内容为空，无法保存";
-            return d;
-        }
-        if (mime == null || !mime.contains("/")) {
-            mime = sniffMime(d.bytes);
-        }
-        d.mime = mime;
-        d.ok = true;
-        return d;
-    }
-
-    /** 按文件头猜图片类型（PNG / JPEG / GIF / WebP / BMP） */
-    private String sniffMime(byte[] b) {
-        if (b == null || b.length < 4) {
-            return "application/octet-stream";
-        }
-        if ((b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') {
-            return "image/png";
-        }
-        if ((b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8) {
-            return "image/jpeg";
-        }
-        if (b.length >= 6 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F') {
-            return "image/gif";
-        }
-        if (b.length >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
-                && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') {
-            return "image/webp";
-        }
-        if (b[0] == 'B' && b[1] == 'M') {
-            return "image/bmp";
-        }
-        return "application/octet-stream";
-    }
-
-    /**
-     * 生成保存用的文件名。
-     * 网页给的名字优先；没有就按类型生成「图片_20261204_221900.png」这类默认名。
-     */
-    private String buildSaveName(String given, String mime) {
-        String name = (given == null) ? "" : given.trim();
-        if (name.isEmpty()) {
-            boolean image = mime != null && mime.startsWith("image/");
-            name = (image ? "图片_" : "文件_") + saveStamp();
-        }
-        name = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-        if (name.isEmpty()) {
-            name = "文件_" + saveStamp();
-        }
-        if (!name.contains(".")) {
-            name = name + extForMime(mime);
-        }
-        return name;
-    }
-
-    /** 按 MIME 类型挑个像样的后缀 */
-    private String extForMime(String mime) {
-        if (mime == null) {
-            return ".bin";
-        }
-        switch (mime) {
-            case "image/png":
-                return ".png";
-            case "image/jpeg":
-            case "image/jpg":
-                return ".jpg";
-            case "image/gif":
-                return ".gif";
-            case "image/webp":
-                return ".webp";
-            case "image/bmp":
-                return ".bmp";
-            case "image/svg+xml":
-                return ".svg";
-            default:
-                return guessExtension(mime);
-        }
-    }
-
-    /** 生成「20261204_221900」这样的时间戳，用于默认文件名 */
-    private String saveStamp() {
-        return new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(new Date());
+        webView.evaluateJavascript(BlobChannel.fetchJs(url, name), null);
     }
 
     /**
@@ -2805,12 +2628,12 @@ public class BrowserActivity extends AppCompatActivity {
                     Uri target = getContentResolver().insert(
                             MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                     if (target == null) {
-                        attempt = nextName(attempt);
+                        attempt = BlobCodec.nextName(attempt);
                         continue;
                     }
                     OutputStream os = getContentResolver().openOutputStream(target);
                     if (os == null) {
-                        attempt = nextName(attempt);
+                        attempt = BlobCodec.nextName(attempt);
                         continue;
                     }
                     os.write(data);
@@ -2820,7 +2643,7 @@ public class BrowserActivity extends AppCompatActivity {
                     return;
                 } catch (Exception e) {
                     // 同名冲突等写入失败，换个名字再试
-                    attempt = nextName(attempt);
+                    attempt = BlobCodec.nextName(attempt);
                 }
             }
             uiToast("保存失败，请重试");
@@ -3054,77 +2877,13 @@ public class BrowserActivity extends AppCompatActivity {
     }
 
     /**
-     * 挑文件名。
+     * 挑文件名（v1.3.0 起实现移到 core.DownloadNaming，便于纯 Java 自动化测试）。
      *
      * @param linkName 网页 <a download="…"> 上写的名字，没有就是 null
      */
     private String parseFileName(String linkName, String contentDisposition, String url, String mimeType) {
-        String name = null;
-
-        // 1. 网页自己写的名字最准（中文名一般在这里）
-        if (linkName != null && !linkName.trim().isEmpty()) {
-            name = linkName.trim();
-        }
-
-        // 2. 服务器响应头里给的文件名
-        if (name == null && contentDisposition != null) {
-            Matcher m = Pattern.compile("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?",
-                    Pattern.CASE_INSENSITIVE).matcher(contentDisposition);
-            if (m.find()) {
-                name = decodeFileName(m.group(1));
-            }
-        }
-
-        // 3. 实在没有就用网址最后一段
-        if (name == null || name.trim().isEmpty()) {
-            String seg = Uri.parse(url).getLastPathSegment();
-            name = (seg == null || seg.isEmpty()) ? ("download_" + System.currentTimeMillis()) : seg;
-            name = decodeFileName(name);
-        }
-
-        // 去掉文件名里不能用的字符
-        name = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-        if (name.isEmpty()) {
-            name = "download_" + System.currentTimeMillis();
-        }
-
-        // 没有后缀就按类型补一个
-        if (!name.contains(".")) {
-            name = name + guessExtension(mimeType);
-        }
-        return name;
-    }
-
-    /**
-     * 把 %E9%9D%92 这种编码还原成中文。
-     * 国内不少站点的文件名是 GBK 编码的，UTF-8 解不出来就再试一次 GBK。
-     */
-    private String decodeFileName(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String s = raw.trim();
-        // 去掉两头可能带的引号
-        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
-            s = s.substring(1, s.length() - 1);
-        }
-        // '+' 在文件名里就是加号，不能被当成空格
-        String safe = s.replace("+", "%2B");
-
-        String utf8 = percentDecode(safe, "UTF-8");
-        if (utf8 != null && utf8.indexOf('\uFFFD') < 0) {
-            return utf8;
-        }
-        String gbk = percentDecode(safe, "GBK");
-        return gbk != null ? gbk : s;
-    }
-
-    private String percentDecode(String text, String charset) {
-        try {
-            return URLDecoder.decode(text, charset);
-        } catch (Exception e) {
-            return null;
-        }
+        return DownloadNaming.parseFileName(linkName, contentDisposition, url, mimeType,
+                System.currentTimeMillis());
     }
 
     /** 下载目录里已经有同名文件就加个序号，免得系统下载器直接报"文件已存在" */
@@ -3153,41 +2912,14 @@ public class BrowserActivity extends AppCompatActivity {
         return name;
     }
 
-    /** 重名时在名字后面加序号：a.apk → a (2).apk */
-    private String nextName(String name) {
-        int dot = name.lastIndexOf('.');
-        String base = dot > 0 ? name.substring(0, dot) : name;
-        String ext = dot > 0 ? name.substring(dot) : "";
-        Matcher m = Pattern.compile("^(.*) \\((\\d+)\\)$").matcher(base);
-        int n = 1;
-        if (m.find()) {
-            base = m.group(1);
-            try {
-                n = Integer.parseInt(m.group(2));
-            } catch (Exception ignored) {
-            }
-        }
-        return base + " (" + (n + 1) + ")" + ext;
-    }
-
     /** 取出网页刚才报过来的文件名（没有就是 null） */
     private String takeLinkName(String url) {
         if (url == null) {
             return null;
         }
         synchronized (linkNames) {
-            return linkNames.remove(normalizeUrl(url));
+            return linkNames.remove(DownloadNaming.normalizeUrl(url));
         }
-    }
-
-    /** 比较网址时忽略 #锚点 的差别 */
-    private String normalizeUrl(String url) {
-        if (url == null) {
-            return "";
-        }
-        String s = url.trim();
-        int hash = s.indexOf('#');
-        return hash >= 0 ? s.substring(0, hash) : s;
     }
 
     /**
@@ -3221,77 +2953,9 @@ public class BrowserActivity extends AppCompatActivity {
                 if (linkNames.size() > 60) {
                     linkNames.clear();   // 随便翻网页时别让这张表一直变大
                 }
-                linkNames.put(normalizeUrl(url), clean);
+                linkNames.put(DownloadNaming.normalizeUrl(url), clean);
             }
         }
-    }
-
-    /**
-     * 网页 → App 的内容通道：接收 blob 内容转成的 dataURL。
-     * 由 blobFetchJs 注入的代码调用；收到后解码并保存到下载目录。
-     */
-    private class BlobBridge {
-
-        @JavascriptInterface
-        public void receive(String payload) {
-            try {
-                JSONObject o = new JSONObject(payload);
-                final String dataUrl = o.optString("data", "");
-                final String given = o.optString("name", "");
-                final String blobMime = o.optString("mime", "");
-                if (!dataUrl.startsWith("data:")) {
-                    uiToast("内容格式异常，无法保存");
-                    return;
-                }
-                new Thread(() -> {
-                    Decoded d = decodeDataUrl(dataUrl);
-                    if (!d.ok) {
-                        uiToast(d.error);
-                        return;
-                    }
-                    // 网页 blob 自报的类型最准；自报不了（或报成二进制）就按文件头猜
-                    String mime = blobMime;
-                    if (mime == null || mime.isEmpty()
-                            || "application/octet-stream".equals(mime)) {
-                        mime = sniffMime(d.bytes);
-                    }
-                    saveBytesToDownloads(d.bytes, buildSaveName(given, mime), mime);
-                }, "qc-blob-save").start();
-            } catch (Exception e) {
-                uiToast("保存失败：内容解析出错");
-            }
-        }
-
-        @JavascriptInterface
-        public void error(String msg) {
-            uiToast(msg == null || msg.isEmpty() ? "保存失败" : msg);
-        }
-    }
-
-    /** 根据 MIME 类型猜后缀 */
-    private String guessExtension(String mime) {
-        if (mime == null) {
-            return ".bin";
-        }
-        if (mime.contains("android.package-archive")) {
-            return ".apk";
-        }
-        if (mime.startsWith("image/")) {
-            return ".png";
-        }
-        if (mime.startsWith("video/")) {
-            return ".mp4";
-        }
-        if (mime.startsWith("audio/")) {
-            return ".mp3";
-        }
-        if (mime.contains("pdf")) {
-            return ".pdf";
-        }
-        if (mime.contains("zip")) {
-            return ".zip";
-        }
-        return ".bin";
     }
 
     /** 下载完成后的处理：apk 就提示安装，其他文件提示打开 */
@@ -3327,7 +2991,7 @@ public class BrowserActivity extends AppCompatActivity {
         if (status == DownloadManager.STATUS_FAILED && job.attempt < 2) {
             if (reason == DownloadManager.ERROR_FILE_ALREADY_EXISTS) {
                 // 下载目录里已经有同名文件，换个名字再下，用户不用自己改文件名
-                job.name = nextName(job.name);
+                job.name = BlobCodec.nextName(job.name);
             } else {
                 Toast.makeText(this,
                         "「" + job.name + "」下载中断，正在自动重试",

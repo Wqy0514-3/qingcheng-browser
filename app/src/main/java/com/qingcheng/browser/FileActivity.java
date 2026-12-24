@@ -97,57 +97,6 @@ public class FileActivity extends AppCompatActivity {
     private File docxFile;        // 当前要渲染的 docx 文件
     private DocxBridge docxBridge; // 给 docx_view.html 提供文件字节的 JS 桥
 
-    // 电脑版查看时伪装的浏览器标识：Windows + 桌面版 Chrome
-    private static final String DESKTOP_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-
-    /**
-     * 给 docx 渲染页（assets/docx_view.html）提供文件内容的 JS 桥。
-     *
-     * 页面加载后调用 QCDoc.readBase64() 拿到文件字节（base64），
-     * 交给 mammoth.js 解析成网页。整个流程都在本地完成，不联网。
-     */
-    private class DocxBridge {
-        @android.webkit.JavascriptInterface
-        public String readBase64() {
-            File f = docxFile;
-            if (f == null || !f.exists()) {
-                return "";
-            }
-            // v1.2.0：超过 DOCX 大小上限直接拒绝读取；并在读取循环里再次限长，异常时也保证关流
-            if (!FileOpener.isDocxPreviewable(f)) {
-                return "";
-            }
-            FileInputStream in = null;
-            try {
-                in = new FileInputStream(f);
-                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                byte[] buffer = new byte[8192];
-                long total = 0;
-                int len;
-                while ((len = in.read(buffer)) > 0) {
-                    total += len;
-                    if (total > FileOpener.MAX_DOCX_BYTES) {
-                        return "";
-                    }
-                    bos.write(buffer, 0, len);
-                }
-                return android.util.Base64.encodeToString(
-                        bos.toByteArray(), android.util.Base64.NO_WRAP);
-            } catch (Exception e) {
-                return "";
-            } finally {
-                if (in != null) {
-                    try {
-                        in.close();
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-        }
-    }
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -1110,15 +1059,16 @@ public class FileActivity extends AppCompatActivity {
      *
      * 逐项对齐网址浏览页（BrowserActivity.applyDisplayMode），两边必须是同一套：
      *   手机版：宽视口 + 按概览缩放（页面自己的 viewport 声明正常生效）+ 竖屏；
-     *   电脑版：桌面浏览器标识 + 1280 布局宽度 + WebView 原生整页自适应 + 横屏。
+     *   电脑版：桌面浏览器标识 + 1600 布局宽度（DesktopProfile 统一配置）+ WebView 原生整页自适应 + 横屏。
      */
     private void applyViewMode() {
         WebSettings s = webView.getSettings();
         WindowInsetsControllerCompat bars = WindowCompat
                 .getInsetsController(getWindow(), getWindow().getDecorView());
         if (desktopMode) {
-            s.setUserAgentString(DESKTOP_UA);   // 伪装成电脑上的 Chrome
-            // 和真电脑一样的页面比例：内容按 1280 桌面宽度布局（普通电脑窗口的宽度），
+            s.setUserAgentString(DesktopProfile.userAgent());   // 伪装成电脑上的 Chrome（统一配置）
+            DesktopProfile.applyUserAgentMetadata(s);           // 客户端提示头同步伪装
+            // 和真电脑一样的页面比例：内容按 1600 桌面宽度布局（普通电脑窗口的宽度），
             // 再用 View 级初始缩放把它缩到刚好铺满屏幕——加载前就定好，
             // 页面第一帧就是完整的，不会先按 100% 铺出来（"放大、只看到左边一块"）
             s.setUseWideViewPort(true);
@@ -1135,6 +1085,7 @@ public class FileActivity extends AppCompatActivity {
             findViewById(R.id.btn_file_viewmode).setContentDescription("切换到手机模式");
         } else {
             s.setUserAgentString(null);         // null = 恢复系统默认（手机版）标识
+            DesktopProfile.clearUserAgentMetadata(s);
             s.setUseWideViewPort(true);         // 和网址浏览手机版一样：viewport 声明正常生效
             s.setLoadWithOverviewMode(true);
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -1170,6 +1121,7 @@ public class FileActivity extends AppCompatActivity {
             docxBridge = new DocxBridge();
             webView.addJavascriptInterface(docxBridge, "QCDoc");
         }
+        docxBridge.setFile(docx);
         // 内置渲染页也走虚拟 HTTPS 来源（/assets/），不再用 file:///android_asset/
         webView.loadUrl(LocalAssetServer.ASSET_DOCX_VIEW);
     }
@@ -1180,7 +1132,7 @@ public class FileActivity extends AppCompatActivity {
             return;
         }
         applyViewMode();
-        // 电脑版：先把源码里的 viewport 改成 1280（本地文件能直接改，第一帧就是电脑排版），
+        // 电脑版：先把源码里的 viewport 改成 1600（本地文件能直接改，第一帧就是电脑排版），
         // 缩放等加载完按 WebView 实测宽度适配——和网址浏览页共用 DesktopFit
         String html = desktopMode
                 ? DesktopFit.applyViewportToHtml(lastContent)

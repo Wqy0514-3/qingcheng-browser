@@ -2,14 +2,13 @@ package com.qingcheng.browser;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.util.Base64;
 
-import org.json.JSONObject;
+import com.qingcheng.browser.core.FormBookCodec;
 
 import java.util.Map;
 
 /**
- * 按网站保存的登录信息（v1.0.33 新增，v1.1.0 安全整改）。
+ * 按网站保存的登录信息（v1.0.33 新增，v1.1.0 安全整改，v1.3.0 编解码拆到 core.FormBookCodec）。
  *
  * 为什么需要它：安卓的 WebView 本身没有像 Chrome 那样的密码保险箱，
  * 网页登录一次，下次还得从头敲账号密码 —— 电脑版页面（1600 宽排版）
@@ -28,8 +27,6 @@ public final class FormBook {
 
     private static final String FILE = "qc_forms";
     private static final String K_PREFIX = "h:";
-    // 仅用于解码老版本数据：固定字节异或（新数据不再使用）
-    private static final int LEGACY_MASK = 0x5B;
 
     private static final Object LOCK = new Object();
 
@@ -95,12 +92,11 @@ public final class FormBook {
             }
 
             // 新格式：v2: 开头的 AES-GCM 密文
-            if (raw.startsWith(SecureStorage.PREFIX)) {
+            if (FormBookCodec.isEncrypted(raw)) {
                 try {
                     String json = SecureStorage.decrypt(raw);
-                    JSONObject o = new JSONObject(json);
-                    return new Entry(o.optString("u", ""), o.optString("p", ""),
-                            o.optString("t", ""));
+                    FormBookCodec.Fields f = FormBookCodec.parsePayload(json);
+                    return new Entry(f.user, f.pass, f.phone);
                 } catch (SecureStorage.StorageException e) {
                     String msg = e.keyInvalid
                             ? "加密密钥失效或不存在，已保存的账号密码无法解密"
@@ -112,17 +108,16 @@ public final class FormBook {
             }
 
             // 老格式：{"u":"账号","p":"异或+Base64","t":"手机号"}
-            try {
-                JSONObject o = new JSONObject(raw);
-                Entry legacy = new Entry(o.optString("u", ""),
-                        legacyDecode(o.optString("p", "")),
-                        o.optString("t", ""));
-                // 尝试迁移；失败就保持老数据原样，本次照样把内容返回给用户
-                tryMigrate(c, key, legacy);
-                return legacy;
-            } catch (Throwable t) {
+            if (!FormBookCodec.isLegacy(raw)) {
                 return new Entry("", "", "", "已保存的账号密码数据无法读取");
             }
+            Entry legacy = parseLegacy(raw);
+            if (legacy == null) {
+                return new Entry("", "", "", "已保存的账号密码数据无法读取");
+            }
+            // 尝试迁移；失败就保持老数据原样，本次照样把内容返回给用户
+            tryMigrate(c, key, raw, legacy);
+            return legacy;
         }
     }
 
@@ -156,7 +151,7 @@ public final class FormBook {
             String t = phone == null || phone.isEmpty() ? old.phone : phone;
             String stored;
             try {
-                stored = SecureStorage.encrypt(payloadJson(u, p, t));
+                stored = SecureStorage.encrypt(FormBookCodec.payloadJson(u, p, t));
             } catch (Throwable e) {
                 // 加密失败：什么都不写，老数据保持原样
                 return false;
@@ -215,17 +210,13 @@ public final class FormBook {
                         continue;
                     }
                     String raw = (String) v;
-                    if (raw.isEmpty() || raw.startsWith(SecureStorage.PREFIX)) {
+                    // 只有老格式才需要迁移（新格式密文 / 空值直接跳过）
+                    if (!FormBookCodec.isLegacy(raw)) {
                         continue;
                     }
-                    try {
-                        JSONObject o = new JSONObject(raw);
-                        Entry legacy = new Entry(o.optString("u", ""),
-                                legacyDecode(o.optString("p", "")),
-                                o.optString("t", ""));
-                        tryMigrate(c, key, legacy);
-                    } catch (Throwable ignored) {
-                        // 这一条解析不了：保持原样，不动它
+                    Entry legacy = parseLegacy(raw);
+                    if (legacy != null) {
+                        tryMigrate(c, key, raw, legacy);
                     }
                 }
             } catch (Throwable ignored) {
@@ -237,48 +228,34 @@ public final class FormBook {
     //  内部实现
     // ------------------------------------------------------------
 
-    /** 把一份 Entry 重新加密写回同一个 key；成功才覆盖，失败什么都不改 */
-    private static void tryMigrate(Context c, String key, Entry e) {
+    /** 解析老格式记录；不是合法 JSON 对象返回 null（保持原样不动） */
+    private static Entry parseLegacy(String raw) {
+        String trimmed = raw == null ? "" : raw.trim();
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+            return null;
+        }
+        FormBookCodec.Fields f = FormBookCodec.parsePayload(trimmed);
+        return new Entry(f.user, FormBookCodec.legacyDecode(f.pass), f.phone);
+    }
+
+    /**
+     * 把一份老数据重新加密写回同一个 key；成功才覆盖，失败什么都不改。
+     * 迁移决策（跳过 / 覆盖 / 保留）由 core.FormBookCodec.migrationDecision 决定（纯 Java 可测）。
+     */
+    private static void tryMigrate(Context c, String key, String raw, Entry e) {
         if (e == null || e.hasError()) {
             return;
         }
         try {
-            String encrypted = SecureStorage.encrypt(payloadJson(e.user, e.pass, e.phone));
+            String encrypted = SecureStorage.encrypt(
+                    FormBookCodec.payloadJson(e.user, e.pass, e.phone));
+            if (FormBookCodec.migrationDecision(raw, encrypted) != FormBookCodec.DECISION_REPLACE) {
+                return;   // 加密结果不是合法 v2 密文（或 raw 无需迁移）：保留原值
+            }
             // commit 同步写盘：写成功才算迁移完成；失败则老值还留在原处
             sp(c).edit().putString(key, encrypted).commit();
         } catch (Throwable ignored) {
             // 迁移失败：保留原始数据
-        }
-    }
-
-    private static String payloadJson(String user, String pass, String phone) {
-        try {
-            JSONObject o = new JSONObject();
-            o.put("u", user == null ? "" : user);
-            o.put("p", pass == null ? "" : pass);
-            o.put("t", phone == null ? "" : phone);
-            return o.toString();
-        } catch (Throwable t) {
-            return "{}";
-        }
-    }
-
-    // ------------------------------------------------------------
-    //  老版本兼容：异或 + Base64（只读，用于迁移）
-    // ------------------------------------------------------------
-
-    private static String legacyDecode(String s) {
-        if (s == null || s.isEmpty()) {
-            return "";
-        }
-        try {
-            byte[] b = Base64.decode(s, Base64.NO_WRAP);
-            for (int i = 0; i < b.length; i++) {
-                b[i] = (byte) (b[i] ^ LEGACY_MASK);
-            }
-            return new String(b, "UTF-8");
-        } catch (Throwable t) {
-            return "";
         }
     }
 }

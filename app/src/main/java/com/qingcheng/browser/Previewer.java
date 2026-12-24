@@ -2,6 +2,8 @@ package com.qingcheng.browser;
 
 import android.content.Context;
 
+import com.qingcheng.browser.core.PreviewRedirectPolicy;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -28,8 +30,8 @@ public final class Previewer {
     /** 预览文件最大 60MB：再大就不预抓了，直接走正常下载 */
     private static final long MAX_BYTES = 60L * 1024 * 1024;
 
-    /** 最多跟随多少次重定向：超过就放弃预览，退回普通下载 */
-    private static final int MAX_REDIRECTS = 5;
+    /** 最多跟随多少次重定向：超过就放弃预览，退回普通下载（规则见 core.PreviewRedirectPolicy） */
+    private static final int MAX_REDIRECTS = PreviewRedirectPolicy.MAX_REDIRECTS;
 
     /** 缓存目录名（每次预览前清空，不留垃圾） */
     private static final String DIR = "preview";
@@ -108,11 +110,11 @@ public final class Previewer {
             return null;
         }
         // 起始地址必须是合法的 http / https，否则连请求都不发
-        String startOrigin = UrlSafety.originOf(url);
+        String startOrigin = PreviewRedirectPolicy.originOf(url);
         if (startOrigin == null) {
             return null;
         }
-        boolean startHttps = UrlSafety.isHttps(url);
+        boolean startHttps = PreviewRedirectPolicy.isHttps(url);
 
         File dir = new File(ctx.getCacheDir(), DIR);
         if (dir.isDirectory()) {
@@ -136,28 +138,23 @@ public final class Previewer {
             // 走过的地址：发现重复就是循环跳转，立刻停
             Set<String> visited = new HashSet<>();
             for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-                if (!visited.add(current)) {
+                if (PreviewRedirectPolicy.isLoop(visited, current)) {
                     return null;                     // 循环跳转
                 }
+                visited.add(current);
                 URL u;
                 try {
                     u = new URL(current);
                 } catch (Exception e) {
                     return null;                     // 异常 URL
                 }
-                String proto = u.getProtocol() == null
-                        ? "" : u.getProtocol().toLowerCase(Locale.ROOT);
-                if (!"http".equals(proto) && !"https".equals(proto)) {
-                    return null;                     // 只允许 http / https
-                }
-                String curOrigin = UrlSafety.originOf(current);
+                String curOrigin = PreviewRedirectPolicy.originOf(current);
                 if (curOrigin == null) {
-                    return null;                     // 解析不出主机名 / 端口异常
+                    return null;                     // 只允许 http / https，且必须解析出主机名
                 }
                 // 只有和起始地址同源、并且没有从 https 降级到 http，才允许带敏感请求头
-                boolean sameOrigin = curOrigin.equals(startOrigin);
-                boolean downgraded = startHttps && !UrlSafety.isHttps(current);
-                boolean sendSensitive = sameOrigin && !downgraded;
+                boolean sendSensitive = PreviewRedirectPolicy.maySendSensitive(
+                        startOrigin, startHttps, curOrigin, current);
 
                 conn = (HttpURLConnection) u.openConnection();
                 conn.setInstanceFollowRedirects(false);
@@ -175,27 +172,19 @@ public final class Previewer {
                 if (sendSensitive && authorization != null && !authorization.isEmpty()) {
                     conn.setRequestProperty("Authorization", authorization);
                 }
-                if (sendSensitive && referer != null && UrlSafety.isHttpOrHttps(referer)) {
+                if (sendSensitive && referer != null && PreviewRedirectPolicy.isHttpOrHttps(referer)) {
                     conn.setRequestProperty("Referer", referer);
                 }
 
                 int code = conn.getResponseCode();
-                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                if (PreviewRedirectPolicy.isRedirectCode(code)) {
                     String location = conn.getHeaderField("Location");
                     conn.disconnect();
                     conn = null;
-                    if (location == null || location.trim().isEmpty()) {
+                    // 相对地址按当前地址解析成绝对地址；非法地址 / 非 http(s) 协议返回 null
+                    String next = PreviewRedirectPolicy.resolveNext(current, location);
+                    if (next == null) {
                         return null;
-                    }
-                    String next;
-                    try {
-                        // 相对地址按当前地址解析成绝对地址
-                        next = new URL(u, location.trim()).toString();
-                    } catch (Exception e) {
-                        return null;
-                    }
-                    if (UrlSafety.originOf(next) == null) {
-                        return null;                 // 跳到了非法地址 / 非 http(s) 协议
                     }
                     if (hop >= MAX_REDIRECTS) {
                         return null;                 // 重定向次数超限

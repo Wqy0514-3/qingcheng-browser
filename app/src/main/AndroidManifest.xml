@@ -249,6 +249,11 @@
             android:name=".AboutActivity"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
+        <!-- 诊断信息页（v1.3.0 阶段 3）：从「设置 → 关于 → 诊断信息」进来 -->
+        <activity
+            android:name=".DiagActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
         <!--
           扫一扫页：青橙自己的相机取景页。
           相比库里自带的页，这里多了「相册识别图片里的二维码」和「补光灯」。

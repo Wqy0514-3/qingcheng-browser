@@ -21,6 +21,10 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
 
+import com.qingcheng.browser.core.DeskStateMachine;
+import com.qingcheng.browser.core.DeskStateMachine.Event;
+import com.qingcheng.browser.core.DeskStateMachine.State;
+
 import org.json.JSONObject;
 
 /**
@@ -85,10 +89,6 @@ public final class DeskMouse {
     private static final long TWO_TAP_MAX_MS = 340;
     // 双指手势分类容差：中心位移或两指间距变化超过它才判定是「滑动」还是「捏合」
     private static final int TWO_CLASSIFY_SLOP_DP = 8;
-    // 双指手势的三种形态：还没定 / 滚动光标区域 / 捏合缩放
-    private static final int TWO_MODE_NONE = 0;
-    private static final int TWO_MODE_SCROLL = 1;
-    private static final int TWO_MODE_PINCH = 2;
 
     private final Activity activity;
     private final FrameLayout container;
@@ -113,7 +113,35 @@ public final class DeskMouse {
     private float touchDist;               // 从上一次移动算起的累计位移
     private boolean moved;                 // 本次手势是否已超出点击容差
     private boolean rightFired;            // 长按/双指右键已触发
-    private boolean webStreaming;          // 触控已整段转给 WebView（双指）
+    // v1.3.0 阶段 3：显式手势状态机（纯逻辑表见 core.DeskStateMachine）。
+    // 以前 webStreaming / twoGesture / twoMode / selecting 四个标记互相组合，
+    // 现在任一时刻只可能处于 DeskStateMachine.State 的一种状态。
+    private State state = State.IDLE;
+    /** 最近一次状态名（诊断页跨页面展示用） */
+    public static volatile String lastStateName = "IDLE";
+
+    private void transition(Event ev) {
+        State next = DeskStateMachine.next(state, ev);
+        state = next;
+        lastStateName = next.name();
+    }
+
+    private boolean isWebStreaming() {
+        return DeskStateMachine.isStreaming(state);
+    }
+
+    private boolean isTwoGesture() {
+        return DeskStateMachine.isTwoGesture(state);
+    }
+
+    private boolean isSelecting() {
+        return DeskStateMachine.isSelecting(state);
+    }
+
+    /** 诊断页：鼠标状态机最近一次状态名 */
+    public static String lastState() {
+        return lastStateName;
+    }
     private long lastHoverAt;
 
     // 复制模式（v1.0.42）：单击松开在光标处放下选区起点 → 再按住拖动选字 → 松手复制。
@@ -121,7 +149,6 @@ public final class DeskMouse {
     private boolean selAnchorValid;        // 光标处已经放下选区起点（下一次按住拖动 = 拉选区）
     private float anchorX, anchorY;        // 起点的位置（容器坐标，画橙色起点标记用）
     private boolean chainPress;            // 本次按下是不是「单击松开后再次按住」（拉选区的第二步）
-    private boolean selecting;             // 正在按住拖动选字
     private boolean selectMoved;           // 本次拖动真的动过（区分长按未拖动 = 右键菜单）
     private boolean selectByLongPress;     // 这次选字是长按触发的（没拖动就弹右键菜单）
     private float selectDist;              // 进入选字状态后手指真正移动的累计距离（滤掉长按时的抖动）
@@ -131,8 +158,6 @@ public final class DeskMouse {
     private float twoStartX, twoStartY;
     private float twoMaxMove;
     private long twoStartTime;
-    private boolean twoGesture;            // 本次手势出现过双指
-    private int twoMode = TWO_MODE_NONE;   // 双指形态：滚动 / 捏合
     private float twoLastCx, twoLastCy;    // 双指中心（滚动模式逐帧算位移用）
     private float twoStartDist;            // 双指起始间距（区分捏合用）
 
@@ -148,7 +173,7 @@ public final class DeskMouse {
     private final Runnable longPressTask = new Runnable() {
         @Override
         public void run() {
-            if (enabled && !moved && !webStreaming && !selecting) {
+            if (enabled && state == State.PRESSED) {
                 if (copyMode) {
                     // 复制模式：长按进入「按住拖动选字」状态。
                     // 接着拖动 → 选字、松手复制；不拖动直接松手 → 仍弹原来的右键菜单。
@@ -167,7 +192,7 @@ public final class DeskMouse {
         @Override
         public void run() {
             selUpdatePosted = false;
-            if (selecting) {
+            if (isSelecting()) {
                 updateSelectionJs();
             }
         }
@@ -268,21 +293,11 @@ public final class DeskMouse {
     /** 页面开始加载时调一次：新页面里还没有那个脚本，要重新装 */
     public void onPageStarted() {
         trackerInstalled = false;
-        // 新文档里没有旧的 __qcScrolling 等状态：重置，免得沿用上一页的「正在滑动」卡住
+        // 新文档里没有旧的 __qcScrolling 等状态：状态机整体归零（IDLE），
+        // 免得沿用上一页的「正在滑动 / 正在选字」卡住
         scrollingFlagged = false;
-        selecting = false;
-        selectMoved = false;
-        selectByLongPress = false;
-        selUpdatePosted = false;
-        selAnchorValid = false;
-        chainPress = false;
-        ui.removeCallbacks(longPressTask);
-        ui.removeCallbacks(selUpdateTask);
+        resetGesture();
         cursor.invalidate();
-        synchronized (scrollLock) {
-            scrollDx = 0;
-            scrollDy = 0;
-        }
     }
 
     private void injectTracker() {
@@ -682,7 +697,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
             // 复制模式：光标处放下的选区起点画成一枚橙色小圆点（可拖动组件），
             // 拖动选字时再从起点拉一条虚线到光标，一眼看出选区是从哪拉到哪。
             if (copyMode && selAnchorValid) {
-                if (selecting) {
+                if (isSelecting()) {
                     canvas.drawLine(anchorX, anchorY, cx, cy, dragLine);
                 }
                 anchorFill.setShadowLayer(2f * dp, 0, 1f * dp, 0x55000000);
@@ -762,10 +777,8 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 touchDist = 0;
                 moved = false;
                 rightFired = false;
-                webStreaming = false;
                 twoMaxMove = 0;
-                twoGesture = false;
-                twoMode = TWO_MODE_NONE;
+                transition(Event.DOWN);                // 任何残留都清掉：状态机进入 PRESSED
                 // v1.0.42 复制模式：单击松开在光标处放下起点后，
                 // 接下来这一次按下就是「再次点击按住拖动」的第二步（不再限时，
                 // 起点一直有效，直到拉完一次选区松手、双指操作、或又单击换了起点）。
@@ -773,7 +786,6 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 if (!chainPress) {
                     selAnchorValid = false;
                 }
-                selecting = false;
                 selectMoved = false;
                 selectByLongPress = false;
                 selectDist = 0;
@@ -788,8 +800,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 // 「滑动」（滚光标所在区域）还是「捏合」（缩放页面）。
                 // 同时记下「双指起点」，松手时如果几乎没动，就当作双指点击 = 右键。
                 ui.removeCallbacks(longPressTask);
-                if (selecting) {                     // 拖选到一半又落第二根手指：放弃这次选字
-                    selecting = false;
+                if (isSelecting()) {                 // 拖选到一半又落第二根手指：放弃这次选字
                     selectMoved = false;
                     selectByLongPress = false;
                     selUpdatePosted = false;
@@ -799,7 +810,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 chainPress = false;
                 cursor.invalidate();                 // 起点圆点收起（双指手势取消这次的起点）
                 moved = true;
-                twoGesture = true;
+                transition(Event.POINTER_DOWN);      // 进入双指待判定（TWO_PENDING）
                 twoStartTime = e.getEventTime();
                 twoMaxMove = 0;
                 int n = e.getPointerCount();
@@ -823,12 +834,12 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
-                if (webStreaming) {
+                if (isWebStreaming()) {
                     trackTwoFingerMove(e);
                     forwardStream(e);
                     return true;
                 }
-                if (twoGesture && e.getPointerCount() >= 2) {
+                if (isTwoGesture() && e.getPointerCount() >= 2) {
                     handleTwoFingerMove(e);
                     return true;
                 }
@@ -847,17 +858,19 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                     if (chainPress && selAnchorValid) {
                         // 复制模式：刚单击松开放下起点，这次按下并拖动 → 进入「按住拖动选字」。
                         // 起点是上一步单击时记下的位置，拖动时选区跟着光标走。
-                        selecting = true;
+                        transition(Event.MOVE_SELECT);   // PRESSED → SELECTING
                         selectMoved = false;
                         selectByLongPress = false;
                         selectDist = 0;
                         chainPress = false;
+                    } else {
+                        transition(Event.MOVE_SLOP);     // PRESSED → DRAG_CURSOR
                     }
                 }
                 if (!moved) {
                     return true;                          // 还没到点击容差，连光标都不动
                 }
-                if (selecting) {
+                if (isSelecting()) {
                     // 拖动选字：光标照常跟手走，选区从起点一直拉到光标处；松手才复制
                     selectDist += Math.abs(dx) + Math.abs(dy);
                     if (selectByLongPress && !selectMoved && selectDist < 4f * density) {
@@ -877,9 +890,9 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 return true;
             }
             case MotionEvent.ACTION_POINTER_UP: {
-                if (webStreaming) {
+                if (isWebStreaming()) {
                     forwardPointerUp(e);
-                } else if (twoGesture) {
+                } else if (isTwoGesture()) {
                     // 滚动模式下抬起一根手指：把中心重新锚到剩下指的位置，
                     // 免得下一帧算位移时中心突然跳一下；光标的位移基准也一并锚过去。
                     int left = e.getActionIndex() == 0 ? 1 : 0;
@@ -895,10 +908,10 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
             case MotionEvent.ACTION_UP: {
                 ui.removeCallbacks(longPressTask);
                 setScrollingFlag(false);
-                if (selecting) {
+                if (isSelecting()) {
                     // 复制模式：松手 → 只有「真正拖动过」才复制拖动选中的文字。
                     // 长按进入选字但没拖动就松手 → 仍弹原来的右键菜单（打开链接/保存图片等）。
-                    selecting = false;
+                    transition(Event.UP);            // SELECTING → IDLE
                     selUpdatePosted = false;
                     ui.removeCallbacks(selUpdateTask);
                     boolean dragged = selectMoved;
@@ -916,24 +929,23 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                     }
                     return true;
                 }
-                if (webStreaming) {
+                if (isWebStreaming()) {
                     // 双指几乎没动、时间又短 → 双指点击。先给内核发 CANCEL 撤销这次手势
                     //（否则它可能判成一次点击/惯性），再弹右键菜单。
                     boolean twoTap = twoMaxMove < TWO_TAP_SLOP_DP * density
                             && (e.getEventTime() - twoStartTime) <= TWO_TAP_MAX_MS;
                     if (twoTap) {
                         cancelWebStream(e);
-                        webStreaming = false;
                         rightFired = true;
-                        resetGesture();
+                        resetGesture();              // TWO_PINCH → IDLE
                         showRightClickMenu();
                     } else {
                         forwardUp(e);
-                        webStreaming = false;
+                        transition(Event.UP);        // TWO_PINCH → IDLE
                     }
                     return true;
                 }
-                if (twoGesture) {
+                if (isTwoGesture()) {
                     // 滚动模式不走到这（位移已经交给网页脚本滚完就结束）；
                     // 这里只在「双指原地点击 = 右键」时收尾。
                     boolean twoTap = twoMaxMove < TWO_TAP_SLOP_DP * density
@@ -948,20 +960,22 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 final long held = e.getEventTime() - downTime;
                 if (rightFired) {
                     rightFired = false;                  // 右键菜单已经弹过，松手不再点击
+                    transition(Event.UP);
                     return true;
                 }
                 if (!moved && held <= TAP_MAX_MS) {
                     doTap();                             // 单击松开：普通模式点一下；复制模式放下选区起点
                 }
+                transition(Event.UP);
                 return true;
             }
             case MotionEvent.ACTION_CANCEL: {
                 ui.removeCallbacks(longPressTask);
                 setScrollingFlag(false);
-                if (webStreaming) {
+                if (isWebStreaming()) {
                     cancelWebStream(e);
-                    webStreaming = false;
                 }
+                transition(Event.CANCEL);
                 resetGesture();
                 return true;
             }
@@ -1023,19 +1037,20 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
         float slop = TWO_CLASSIFY_SLOP_DP * density;
         float centerMove = (float) Math.hypot(cxm - twoLastCx, cym - twoLastCy);
         float spread = Math.abs(pointerDist(e) - twoStartDist);
-        if (twoMode == TWO_MODE_NONE) {
+        if (state == State.TWO_PENDING) {
             if (centerMove < slop && spread < slop) {
                 return;                          // 还没动起来，先不动手
             }
             // 只有间距变化是主要特征时才算捏合；否则一律当滚动
             boolean pinch = spread > slop * 1.5f && spread > centerMove * 2.5f;
-            twoMode = pinch ? TWO_MODE_PINCH : TWO_MODE_SCROLL;
-            if (twoMode == TWO_MODE_PINCH) {
+            if (pinch) {
+                transition(Event.TWO_PINCH);     // TWO_PENDING → TWO_PINCH
                 twoLastCx = cxm;
                 twoLastCy = cym;
                 startWebStream(e);
                 return;
             }
+            transition(Event.TWO_SCROLL);        // TWO_PENDING → TWO_SCROLL
             // 进入滚动：把从手势开始到现在的累计位移攒下来，
             // 页面里的 rAF 循环下一帧自己来 pullScroll() 取走并滚。
             addScroll(cxm - twoLastCx, cym - twoLastCy);
@@ -1044,7 +1059,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
             setScrollingFlag(true);
             return;
         }
-        if (twoMode == TWO_MODE_PINCH) {
+        if (state == State.TWO_PINCH) {
             // 已经交回 WebView 缩放了，保持原样
             forwardStream(e);
             twoLastCx = cxm;
@@ -1109,16 +1124,13 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
     }
 
     private void resetGesture() {
+        transition(Event.RESET);                 // 任何状态 → IDLE
         ui.removeCallbacks(longPressTask);
         ui.removeCallbacks(selUpdateTask);
         moved = false;
         rightFired = false;
-        webStreaming = false;
         touchDist = 0;
         twoMaxMove = 0;
-        twoGesture = false;
-        twoMode = TWO_MODE_NONE;
-        selecting = false;
         selectMoved = false;
         selectByLongPress = false;
         selUpdatePosted = false;
@@ -1153,7 +1165,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
         if (!enabled) {
             return;
         }
-        selecting = true;
+        transition(Event.MOVE_SELECT);           // PRESSED → SELECTING
         selectMoved = false;
         selectByLongPress = byLongPress;
         selectDist = 0;
@@ -1320,10 +1332,10 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
     // ============================================================
 
     private void startWebStream(MotionEvent e) {
-        if (webStreaming) {
+        if (isWebStreaming()) {
             return;
         }
-        webStreaming = true;
+        transition(Event.TWO_PINCH);             // 幂等；正常路径已在调用前转移
         final int count = e.getPointerCount();
         long t = e.getEventTime();
         // WebView 没收到最初的 DOWN（被手势层吃掉了），这里补一段等价的触摸流：

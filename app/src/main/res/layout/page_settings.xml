@@ -852,64 +852,6 @@
                 android:layout_marginStart="52dp"
                 android:background="@color/border" />
 
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="1dp"
-                android:layout_marginStart="52dp"
-                android:background="@color/border" />
-
-            <!-- 诊断信息（v1.3.0 阶段 3）：版本/内核/电脑模式配置/鼠标状态机，可一键复制 -->
-            <LinearLayout
-                android:id="@+id/row_diag"
-                android:layout_width="match_parent"
-                android:layout_height="54dp"
-                android:background="?attr/selectableItemBackground"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp">
-
-                <TextView
-                    android:layout_width="26dp"
-                    android:layout_height="26dp"
-                    android:background="@drawable/bg_tint_square"
-                    android:backgroundTint="@color/primary_light"
-                    android:gravity="center"
-                    android:text="诊"
-                    android:textColor="@color/primary"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:layout_weight="1"
-                    android:text="诊断信息"
-                    android:textColor="@color/text"
-                    android:textSize="14sp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="4dp"
-                    android:text="内核与电脑模式"
-                    android:textColor="@color/sub"
-                    android:textSize="12sp" />
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:layout_marginStart="4dp"
-                    android:src="@drawable/ic_chevron_right" />
-            </LinearLayout>
-
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="1dp"
-                android:layout_marginStart="52dp"
-                android:background="@color/border" />
-
             <!-- 关于青橙：开发者信息、邮箱、官网 -->
             <LinearLayout
                 android:id="@+id/row_about"

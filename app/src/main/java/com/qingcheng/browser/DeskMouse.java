@@ -117,13 +117,10 @@ public final class DeskMouse {
     // 以前 webStreaming / twoGesture / twoMode / selecting 四个标记互相组合，
     // 现在任一时刻只可能处于 DeskStateMachine.State 的一种状态。
     private State state = State.IDLE;
-    /** 最近一次状态名（诊断页跨页面展示用） */
-    public static volatile String lastStateName = "IDLE";
 
     private void transition(Event ev) {
         State next = DeskStateMachine.next(state, ev);
         state = next;
-        lastStateName = next.name();
     }
 
     private boolean isWebStreaming() {
@@ -138,10 +135,6 @@ public final class DeskMouse {
         return DeskStateMachine.isSelecting(state);
     }
 
-    /** 诊断页：鼠标状态机最近一次状态名 */
-    public static String lastState() {
-        return lastStateName;
-    }
     private long lastHoverAt;
 
     // 复制模式（v1.0.42）：单击松开在光标处放下选区起点 → 再按住拖动选字 → 松手复制。
@@ -1044,9 +1037,13 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
             // 只有间距变化是主要特征时才算捏合；否则一律当滚动
             boolean pinch = spread > slop * 1.5f && spread > centerMove * 2.5f;
             if (pinch) {
-                transition(Event.TWO_PINCH);     // TWO_PENDING → TWO_PINCH
                 twoLastCx = cxm;
                 twoLastCy = cym;
+                // v1.3.1 修复「电脑模式无法双指缩放」：这里不能先把状态改成 TWO_PINCH 再调
+                // startWebStream —— startWebStream 开头会判 isWebStreaming()（也就是
+                // TWO_PINCH）直接 return，结果一段合成触摸都没发给 WebView。
+                // 保持 TWO_PENDING 交给 startWebStream 自己转移（TWO_PENDING → TWO_PINCH）
+                // 并派发 DOWN / POINTER_DOWN，之后的 MOVE 才会走到 forwardStream。
                 startWebStream(e);
                 return;
             }
@@ -1131,6 +1128,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
         rightFired = false;
         touchDist = 0;
         twoMaxMove = 0;
+        webStreamDownTime = 0;
         selectMoved = false;
         selectByLongPress = false;
         selUpdatePosted = false;
@@ -1331,13 +1329,17 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
     //  双指：把触摸整段转给 WebView（滚动 / 捏合缩放）
     // ============================================================
 
+    /** 合成触摸流自己的 downTime：后续 MOVE/UP 必须和合成 DOWN 用同一个值 */
+    private long webStreamDownTime;
+
     private void startWebStream(MotionEvent e) {
         if (isWebStreaming()) {
             return;
         }
-        transition(Event.TWO_PINCH);             // 幂等；正常路径已在调用前转移
+        transition(Event.TWO_PINCH);             // TWO_PENDING → TWO_PINCH（只在这里转移）
         final int count = e.getPointerCount();
         long t = e.getEventTime();
+        webStreamDownTime = t;
         // WebView 没收到最初的 DOWN（被手势层吃掉了），这里补一段等价的触摸流：
         // DOWN(第一指) → POINTER_DOWN(第二指)，之后原样转发 MOVE/UP
         web.dispatchTouchEvent(buildTouch(e, MotionEvent.ACTION_DOWN, 1, 0, t, t));
@@ -1366,11 +1368,15 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 InputDevice.SOURCE_TOUCHSCREEN, 0);
     }
 
+    private long streamDownTime(MotionEvent e) {
+        return webStreamDownTime > 0 ? webStreamDownTime : e.getDownTime();
+    }
+
     private void forwardStream(MotionEvent e) {
         // 手指数量变了（第三根落下/抬起）：先补一个对应的 pointer 事件
         int count = e.getPointerCount();
         MotionEvent ev = buildTouch(e, MotionEvent.ACTION_MOVE, count, 0,
-                e.getDownTime(), e.getEventTime());
+                streamDownTime(e), e.getEventTime());
         web.dispatchTouchEvent(ev);
         ev.recycle();
     }
@@ -1381,7 +1387,7 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
         int action = MotionEvent.ACTION_POINTER_UP
                 | (index << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
         MotionEvent ev = buildTouch(e, action, count, index,
-                e.getDownTime(), e.getEventTime());
+                streamDownTime(e), e.getEventTime());
         web.dispatchTouchEvent(ev);
         ev.recycle();
     }
@@ -1389,16 +1395,17 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
     /** 双指被判定成「点击」时，给内核发 CANCEL，撤销它已经开始的滚动手势 */
     private void cancelWebStream(MotionEvent e) {
         MotionEvent ev = buildTouch(e, MotionEvent.ACTION_CANCEL, e.getPointerCount(), 0,
-                e.getDownTime(), e.getEventTime());
+                streamDownTime(e), e.getEventTime());
         web.dispatchTouchEvent(ev);
         ev.recycle();
     }
 
     private void forwardUp(MotionEvent e) {
         MotionEvent ev = buildTouch(e, MotionEvent.ACTION_UP, 1, 0,
-                e.getDownTime(), e.getEventTime());
+                streamDownTime(e), e.getEventTime());
         web.dispatchTouchEvent(ev);
         ev.recycle();
+        webStreamDownTime = 0;
     }
 
     // ============================================================

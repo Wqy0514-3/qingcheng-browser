@@ -4,6 +4,27 @@
 
 更早的 1.0.1~1.0.3 未做记录。
 
+## v1.3.1 (75)
+问题修复版：针对 v1.3.0 反馈的四类问题——电脑模式显示异常、电脑模式无法双指缩放、设置里的诊断信息、历史记录条数过少。
+电脑模式行为、单 WebView、轻量化设计保持不变，未新增第三方依赖。本版仍不包含正式 Release 签名（沿用调试证书）。
+
+- 修复：电脑模式显示异常（页面缩成左边一小块 / 右侧被裁 / 忽大忽小）。三处根因一起改：
+  `DesktopFit` 删掉「WebView 还没布局时用屏幕长边估算初始缩放」的兜底（屏幕长边没扣横屏导航栏与挖孔，估算偏大 5%~10%；竖屏窗口还会算出 25%），
+  `initialScalePercent` 恢复为只按 WebView 实测宽度计算，宽度为 0 或还是竖屏窗口时返回 0、等窗口就绪再设；
+  `BrowserActivity` 电脑模式加载前先等横幅窗口（宽 ≥ 高）就绪（布局回调 + 800ms 兜底），转屏 / 切模式后不再用竖屏宽度算缩放；
+  `DesktopFit.fitJs` 改为先清空 `documentElement.style.zoom` 再按 `visualViewport.width / clientWidth` 量一次（0.25~4 倍有效），
+  不再在已有 zoom 上累乘——Chromium 128 起 CSS zoom 标准化后累乘会在两个值之间来回震荡
+- 修复：电脑模式无法双指缩放。`DeskMouse.handleTwoFingerMove` 判定捏合后先把状态机切到 `TWO_PINCH` 再调 `startWebStream`，
+  而 `startWebStream` 开头 `isWebStreaming()` 见到 `TWO_PINCH` 直接 return，结果一段合成触摸都没发给 WebView；
+  现在只由 `startWebStream` 自己转移状态并派发 DOWN / POINTER_DOWN；合成触摸流的 downTime 统一为 `webStreamDownTime`（手势结束后清零），
+  `forwardUp` 后重置，避免第二段手势被内核当作上一个手势的延续
+- 移除：设置 → 关于 → 「诊断信息」入口及相关实现（`DiagActivity`、`core.DiagnosticReport`、`activity_diag.xml`、Manifest 声明、
+  `DesktopSpec.summary()` / `DesktopProfile.summary()`、诊断状态字段与临时日志）
+- 调整：历史记录上限从 20 条提升到 500 条（`Prefs.MAX_HISTORY`，同一网址仍只保留最新一条）；
+  `HistoryActivity` 改为分页渲染（每页 60 条，底部「加载更多（剩余 N 条）」按钮），500 条记录不再一次性全部 inflate
+- 测试：`./gradlew qcSelfTest` 69/69 通过（去掉诊断相关用例，新增「`TWO_PENDING` 不算已转交 WebView」断言）；`assembleRelease` 构建通过
+- 文档：新增 `docs/v1.3.1-desktop-fix.md`（四项修复的根因、改法与模拟器回归记录）
+
 ## v1.3.0 (74)
 架构整理与自动化测试版：完成《1.1.0 源码整改方案》剩余全部阶段——阶段 3（`DesktopProfile` 统一电脑模式配置、首屏适配、鼠标状态机、诊断页）、
 阶段 4（拆分 `BrowserActivity` / `FileActivity` / `FileOpener`）、阶段 5（零依赖自动化测试 70 项），

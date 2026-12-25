@@ -46,11 +46,6 @@ public final class DesktopProfile {
         return DesktopSpec.scalePercentForCssWidth(cssWidth);
     }
 
-    /** 给诊断页看的一行配置摘要 */
-    public static String summary() {
-        return DesktopSpec.summary();
-    }
-
     /** 内核是否支持「文档开始脚本」（WebViewCompat.addDocumentStartJavaScript） */
     public static boolean isDocumentStartScriptSupported() {
         try {

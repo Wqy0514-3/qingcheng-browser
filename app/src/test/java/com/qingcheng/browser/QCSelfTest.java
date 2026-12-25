@@ -6,7 +6,6 @@ import com.qingcheng.browser.core.DeskStateMachine;
 import com.qingcheng.browser.core.DeskStateMachine.Event;
 import com.qingcheng.browser.core.DeskStateMachine.State;
 import com.qingcheng.browser.core.DesktopSpec;
-import com.qingcheng.browser.core.DiagnosticReport;
 import com.qingcheng.browser.core.DocumentTextExtractor;
 import com.qingcheng.browser.core.DownloadNaming;
 import com.qingcheng.browser.core.FormBookCodec;
@@ -148,7 +147,6 @@ public final class QCSelfTest {
         testDeskStateMachine();
         testDesktopSpec();
         testDesktopFingerprint();
-        testDiagnosticReport();
 
         System.out.println("====================================================");
         System.out.println("QCSelfTest TOTAL=" + total + " PASSED=" + passed + " FAILED=" + (total - passed));
@@ -941,6 +939,7 @@ public final class QCSelfTest {
             check(DeskStateMachine.isSelecting(State.SELECTING), "SELECTING");
             check(!DeskStateMachine.isSelecting(State.DRAG_CURSOR), "DRAG_CURSOR 不是选字");
             check(DeskStateMachine.isStreaming(State.TWO_PINCH), "TWO_PINCH 正在转交");
+            check(!DeskStateMachine.isStreaming(State.TWO_PENDING), "TWO_PENDING 还没开始转交");
             check(!DeskStateMachine.isStreaming(State.TWO_SCROLL), "TWO_SCROLL 不是转交");
         });
     }
@@ -996,7 +995,6 @@ public final class QCSelfTest {
             check(DesktopSpec.secChUa().contains("\"Chromium\";v=\"" + DesktopSpec.CHROME_MAJOR + "\""), "Chromium 版本");
             check(DesktopSpec.secChUaFullVersionList().contains(DesktopSpec.CHROME_FULL), "完整版本");
             eq(DesktopSpec.userAgent(), DesktopSpec.userAgent(), "userAgent 稳定");
-            check(DesktopSpec.summary().contains("1600") && DesktopSpec.summary().contains(DesktopSpec.CHROME_FULL), "summary 摘要");
         });
         test("DesktopSpec.brandsJs", () -> {
             String shortJs = DesktopSpec.brandsJs(false);
@@ -1033,23 +1031,6 @@ public final class QCSelfTest {
             check(out.indexOf("<script") >= headEnd, "脚本插在 head 之后");
             check(out.endsWith("</body></html>"), "原内容保留");
             eq(null, DesktopFingerprint.injectIntoHtml(null), "null 安全");
-        });
-    }
-
-    // ============================================================
-    //  15) DiagnosticReport
-    // ============================================================
-
-    private static void testDiagnosticReport() {
-        test("DiagnosticReport.format 分组排版", () -> {
-            List<DiagnosticReport.Item> items = new ArrayList<>();
-            items.add(new DiagnosticReport.Item("应用", "版本", "1.3.0 (74)"));
-            items.add(new DiagnosticReport.Item("设备", "系统", "Android 12"));
-            items.add(new DiagnosticReport.Item("应用", "包名", "com.qingcheng.browser"));
-            String out = DiagnosticReport.format(items);
-            eq("【应用】\n版本：1.3.0 (74)\n包名：com.qingcheng.browser\n\n【设备】\n系统：Android 12", out, "分组输出");
-            eq("", DiagnosticReport.format(null), "null 安全");
-            eq("【空】\n值：", DiagnosticReport.format(Arrays.asList(new DiagnosticReport.Item("空", "值", null))), "null 值转空串");
         });
     }
 }

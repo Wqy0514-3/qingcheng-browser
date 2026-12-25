@@ -35,6 +35,12 @@ public class HistoryActivity extends AppCompatActivity {
     // onCreate 之后紧跟的第一次 onResume 不用重复读（刚读过）
     private boolean firstResume = true;
 
+    // v1.3.1：历史记录上限提到 500 条后，一次性把 500 行全建出来会卡一下。
+    // 改为分批渲染：先画 60 条，底部放一个「加载更多」按钮，点一次再追加 60 条。
+    private static final int PAGE_SIZE = 60;
+    private List<Prefs.HistoryItem> currentData;
+    private int renderedCount = 0;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -105,6 +111,8 @@ public class HistoryActivity extends AppCompatActivity {
             return;
         }
         listView.removeAllViews();
+        currentData = history;
+        renderedCount = 0;
 
         if (history == null || history.isEmpty()) {
             TextView empty = new TextView(this);
@@ -117,8 +125,28 @@ public class HistoryActivity extends AppCompatActivity {
             return;
         }
 
-        for (int i = 0; i < history.size(); i++) {
-            Prefs.HistoryItem item = history.get(i);
+        appendNextPage();
+    }
+
+    /** 追加下一页历史记录（v1.3.1 分批渲染） */
+    private void appendNextPage() {
+        final List<Prefs.HistoryItem> data = currentData;
+        if (data == null || listView == null) {
+            return;
+        }
+        int total = data.size();
+        // 先把上一次留在底部的「加载更多」按钮摘掉，追加完再按需补新的
+        if (listView.getChildCount() > 0) {
+            View lastChild = listView.getChildAt(listView.getChildCount() - 1);
+            if (lastChild != null && lastChild.getTag() != null
+                    && "history_more".equals(lastChild.getTag())) {
+                listView.removeView(lastChild);
+            }
+        }
+        int from = renderedCount;
+        int to = Math.min(total, from + PAGE_SIZE);
+        for (int i = from; i < to; i++) {
+            Prefs.HistoryItem item = data.get(i);
             // 整行点击 → 用浏览器重新打开这个网址
             listView.addView(Rows.historyRow(this, item, v -> {
                 android.content.Intent it = new android.content.Intent(this, BrowserActivity.class);
@@ -126,7 +154,7 @@ public class HistoryActivity extends AppCompatActivity {
                 startActivity(it);
             }));
 
-            if (i < history.size() - 1) {
+            if (i < total - 1) {
                 // 行之间加一条浅色分割线
                 View line = new View(this);
                 LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
@@ -137,6 +165,20 @@ public class HistoryActivity extends AppCompatActivity {
                 line.setBackgroundColor(ContextCompat.getColor(this, R.color.border));
                 listView.addView(line);
             }
+        }
+        renderedCount = to;
+        if (renderedCount < total) {
+            // 还有更多：底部放一个「加载更多（剩余 N 条）」按钮
+            TextView more = new TextView(this);
+            more.setTag("history_more");
+            more.setText("加载更多（剩余 " + (total - renderedCount) + " 条）");
+            more.setTextSize(13);
+            more.setTextColor(ContextCompat.getColor(this, R.color.primary));
+            more.setGravity(android.view.Gravity.CENTER);
+            more.setPadding(0, Rows.dp(this, 16), 0, Rows.dp(this, 16));
+            more.setBackgroundResource(R.drawable.bg_ripple);
+            more.setOnClickListener(v -> appendNextPage());
+            listView.addView(more);
         }
     }
 

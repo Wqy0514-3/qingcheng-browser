@@ -1324,7 +1324,7 @@ public class BrowserActivity extends AppCompatActivity {
         if (url == null) {
             return;
         }
-        if (webView.getWidth() > 0) {
+        if (isWindowReadyForMode(webView)) {
             startFirstLoad(url);
             return;
         }
@@ -1336,18 +1336,41 @@ public class BrowserActivity extends AppCompatActivity {
                 if (started[0] || r - l <= 0) {
                     return;
                 }
+                // v1.3.1：电脑模式必须等 WebView 按横屏（宽度 >= 高度）布局完再加载。
+                // 转屏还没完成时宽度是竖屏的（只有二三百 dp），这时算出来的初始缩放是 25%，
+                // 页面会缩成左边一小块 —— 用户反馈的「电脑模式显示异常」。
+                if (!isWindowReadyForMode(v)) {
+                    return;
+                }
                 started[0] = true;
                 v.removeOnLayoutChangeListener(this);
                 startFirstLoad(url);
             }
         });
-        // 兜底：万一没有布局回调，也不能一直不加载
+        // 兜底：万一没有等到合适的布局回调，也不能一直不加载
         webView.postDelayed(() -> {
             if (!started[0]) {
                 started[0] = true;
                 startFirstLoad(url);
             }
-        }, 300);
+        }, 800);
+    }
+
+    /**
+     * v1.3.1：WebView 是否已经按「当前模式的屏幕方向」完成布局。
+     *
+     * 电脑模式强制横屏，只有宽度 >= 高度时量到的宽度才是真正可用的电脑版宽度，
+     * 初始缩放 = 宽度 / 1600 才是准确的；转屏前/转屏中的竖屏宽度不能用。
+     * 手机模式不限制方向，只要已经量出宽度即可。
+     */
+    private boolean isWindowReadyForMode(View v) {
+        if (v == null || v.getWidth() <= 0) {
+            return false;
+        }
+        if (prefs != null && prefs.isDesktopMode()) {
+            return v.getWidth() >= v.getHeight();
+        }
+        return true;
     }
 
     /** 真正开始加载首页（电脑版先把缩放定好、并暂时藏起来） */
@@ -1587,12 +1610,42 @@ public class BrowserActivity extends AppCompatActivity {
 
     /** 转屏完成后把挂起的加载补上 */
     private void flushPendingModeLoad() {
-        String url = pendingModeUrl;
+        final String url = pendingModeUrl;
         pendingModeUrl = null;
-        if (url == null || webView == null) {
+        final WebView w = webView;
+        if (url == null || w == null) {
             return;
         }
-        loadForMode(url);
+        // v1.3.1：onConfigurationChanged 刚回调时窗口方向虽然变了，WebView 自己还没
+        // 重新量过宽度（getWidth() 仍是转屏前的旧值）。这时加载，初始缩放会按旧方向算错。
+        // 等它真正按新方向布局完（横屏：宽 >= 高）再加载。
+        if (isWindowReadyForMode(w)) {
+            loadForMode(url);
+            return;
+        }
+        final boolean[] done = {false};
+        final View.OnLayoutChangeListener l = new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                if (done[0] || webView != w || !isWindowReadyForMode(w)) {
+                    return;
+                }
+                done[0] = true;
+                v.removeOnLayoutChangeListener(this);
+                loadForMode(url);
+            }
+        };
+        w.addOnLayoutChangeListener(l);
+        // 兜底：万一布局回调没来（方向被系统锁死等），也要把页面加载出来
+        w.postDelayed(() -> {
+            if (done[0] || webView != w) {
+                return;
+            }
+            done[0] = true;
+            w.removeOnLayoutChangeListener(l);
+            loadForMode(url);
+        }, 500);
     }
 
     /**

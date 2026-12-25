@@ -6,7 +6,7 @@
 
 单 Activity 风格、无广告 SDK、无统计上报，依赖只有 AndroidX 和 ZXing，**可以完全离线构建**。
 
-当前版本：**v1.3.0（versionCode 74）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
+当前版本：**v1.3.1（versionCode 75）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
 [下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [开发商官网](https://www.myqykj.com/) · [许可证 GPL-3.0](LICENSE)
 
@@ -34,7 +34,7 @@
 
 ### 浏览
 - 首页：常用网站快捷入口（长按可编辑）、最近访问、地址/搜索二合一输入框
-- 书签、历史记录、下载管理、无痕浏览
+- 书签、历史记录（最多保留最近 500 条，列表分页加载）、下载管理、无痕浏览
 - 多搜索引擎切换（`EnginesActivity`）+ 站内搜索（`SiteSearch`）
 - 可设为系统默认浏览器（`DefaultBrowserHelper`）
 - 网页自动深链与 Intent 兜底（`intent://` 处理）
@@ -103,8 +103,6 @@
 - 表单记忆：按域名记住账号/密码/手机号。加载登录页先弹青橙确认框，点「填入」才填（密码不经过网页 JS）；
   密码用 Android Keystore + AES-256-GCM 加密存本地，老版本 XOR 数据自动迁移；只在 https（或 localhost）的
   顶层页面可用，第三方 iframe 不可用；无痕模式跳过；菜单可清除本站记录
-- 诊断信息：设置 → 关于 → 诊断信息，展示版本、设备屏幕、WebView 内核、电脑模式统一配置、首屏适配、
-  鼠标状态机最近状态、更新与安全检查策略；全部只在本机读取，不上传（`DiagActivity`）
 - 通知权限引导（Android 13+ 权限申请，被拒后限频引导）
 - WebView 预热：首页首帧后预建一个隐藏 WebView，网页打开快约 1 秒（`WebViewWarmer`）；
   进入浏览页后立刻释放这个预热实例，不会同时占着两份内核页面；120 秒未使用自动释放，低内存设备自动跳过
@@ -121,16 +119,16 @@
 
 支持 **Android 7.0（API 24）及以上**，安装包约 3.2 MB。
 
-1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.3.0.apk`
+1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.3.1.apk`
 2. 点击下载好的文件 → 系统提示「禁止安装未知来源应用」时，点「设置」把**允许安装未知应用**打开，再返回继续
 3. 安装完成，桌面出现「青橙浏览器」图标
 
-> 从 Releases 下载的包 SHA-256 为 `f03a8ae357a7f27a8baad6be73dbeff3fac4e8f47e545f34953c199cfcff541c`。
+> 从 Releases 下载的包 SHA-256 为 `aeaa69cc0f80166cec51540481eef77b59f0b400f8553c5976a00d257c0fe9f4`。
 > 校验方法：`certutil -hashfile 文件名 SHA256`（Windows）或 `sha256sum 文件名`（macOS/Linux）。
 
 ### 微信下载的安装包变成 `.apk.1` 怎么装
 
-用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.3.0.apk.1` —— 微信给后缀偷偷加了个 `.1`，
+用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.3.1.apk.1` —— 微信给后缀偷偷加了个 `.1`，
 目的是防止「点一下就直接安装」。系统按后缀认不出这是安装包，所以点了没反应、或者提示打不开。
 **文件内容完全没坏，青橙浏览器可以直接装它，不需要改名。**
 
@@ -142,7 +140,7 @@
 1. 微信里打开这个文件 → 右上角「···」→ **「用其他应用打开」**
    （有的微信版本是点文件后底部直接出现「其他应用打开」）
 2. 在列表里选 **青橙浏览器**
-3. 青橙会把文件还原成 `qingcheng-browser-v1.3.0.apk` 并复制到自己的缓存，
+3. 青橙会把文件还原成 `qingcheng-browser-v1.3.1.apk` 并复制到自己的缓存，
    然后直接拉起系统安装界面
 4. 第一次会弹「需要授权」——点「去开启」，允许「青橙浏览器」安装未知来源的应用，返回后即开始安装
 
@@ -192,7 +190,7 @@ echo 'sdk.dir=/path/to/Android/Sdk' > local.properties
 ./gradlew assembleDebug        # 调试包
 ./gradlew assembleRelease      # 发布包
 
-# 4. 零依赖自测（70 项纯 Java 用例，离线可用，不需要模拟器）
+# 4. 零依赖自测（69 项纯 Java 用例，离线可用，不需要模拟器）
 ./gradlew qcSelfTest
 
 # 产物：app/build/outputs/apk/release/app-release.apk
@@ -221,7 +219,7 @@ qingcheng-browser/
 │   │   ├── java/com/qingcheng/browser/ # 53 个类，约 1.85 万行
 │   │   │   └── core/                   # 14 个纯 Java 类（不依赖 Android，可桌面 JVM 自测）
 │   │   └── res/                        # 布局、图标、字符串
-│   └── src/test/java/com/qingcheng/browser/QCSelfTest.java  # 零依赖自测（70 项，./gradlew qcSelfTest）
+│   └── src/test/java/com/qingcheng/browser/QCSelfTest.java  # 零依赖自测（69 项，./gradlew qcSelfTest）
 ├── gradle/wrapper/                     # Gradle 8.10.2 wrapper
 ├── release/                            # 编译好的安装包
 ├── server/                             # 自建「上传即发布」服务（可选，已脱敏）
@@ -241,7 +239,6 @@ qingcheng-browser/
 | `DesktopProfile` / `core.DesktopSpec` | 电脑模式唯一配置入口：视口 1600px、Chrome 120 / Windows 15.0.0 / x86/64、UA、`Sec-CH-UA-*`、viewport 声明、模拟屏幕 1600×900 |
 | `DesktopFit` | 电脑模式核心：定宽布局、初始缩放、viewport 注入、弹窗滚动救援（参数来自 `DesktopProfile`） |
 | `DeskMouse` / `core.DeskStateMachine` | 触控板光标层：显式鼠标状态机、合成点击/右键菜单、双指滚动与缩放 |
-| `DiagActivity` / `core.DiagnosticReport` | 诊断信息页：版本、WebView 内核、电脑模式配置、首屏适配、鼠标状态机最近状态，只读本机 |
 | `FileActivity` / `FileOpener` / `DocxBridge` | 本地文件与网页文档预览、源码编辑模式（`LocalAssetServer` 提供虚拟 HTTPS 本地资源）；解析预算在 `core.ZipGuard` / `core.PdfBudget` / `core.ImageBudget` / `core.DocumentTextExtractor` / `core.ImageHtml` |
 | `Previewer` / `core.PreviewRedirectPolicy` | 网页文档抓取（带 Cookie/UA/Referer，逐跳检查 30x 重定向来源，跨域剥离敏感头）供预览用 |
 | `QrScanActivity` / `QrImageDecoder` / `WifiQr` | 扫码、相册识别、WiFi 入网 |
@@ -249,7 +246,7 @@ qingcheng-browser/
 | `UpdateChecker` / `core.UpdatePolicy` | 更新检查：HTTPS + 域名白名单 + SHA-256 校验（规则在 `UpdatePolicy`） |
 | `UrlSafety` | URL scheme、来源、同源与安全来源判断的公共小工具 |
 | `DownloadStore` / `DownloadsActivity` | 下载记录与下载管理页 |
-| `Prefs` | 全部本地设置与历史记录（异步写） |
+| `Prefs` | 全部本地设置与历史记录（异步写，历史记录上限 500 条） |
 
 ---
 
@@ -273,8 +270,8 @@ qingcheng-browser/
 - 电脑模式的触控板是「合成输入」，个别网站的 `<select>` 下拉、富文本编辑器可能需要切到手机模式
 - 表单记忆只存本机、不同步：密码用 Android Keystore + AES-256-GCM 加密（已排除系统自动备份），
   但只在 https（或 localhost）顶层页面可用，旧版 WebView（< 88）不支持自动填充；仍不建议把它当唯一的密码库
-- 自动化测试只有 `./gradlew qcSelfTest` 的 70 项纯 Java 自测（覆盖 `core/` 纯逻辑：ZipGuard、PDF/图片预算、更新策略、FormBook 迁移、重定向策略、BlobCodec、状态机等）；
-  涉及 WebView / 系统 API 的部分仍需靠模拟器或真机手工冒烟（v1.3.0 模拟器回归记录见 `docs/v1.3.0-architecture-split-tests.md`）
+- 自动化测试只有 `./gradlew qcSelfTest` 的 69 项纯 Java 自测（覆盖 `core/` 纯逻辑：ZipGuard、PDF/图片预算、更新策略、FormBook 迁移、重定向策略、BlobCodec、状态机等）；
+  涉及 WebView / 系统 API 的部分仍需靠模拟器或真机手工冒烟（v1.3.0 模拟器回归记录见 `docs/v1.3.0-architecture-split-tests.md`，v1.3.1 见 `docs/v1.3.1-desktop-fix.md`）
 
 ---
 

@@ -25,6 +25,8 @@ public class Prefs {
     private static final String K_ENGINE = "engine";
     // 浏览记录（多行文本）
     private static final String K_HISTORY = "history";
+    /** 历史记录最多保存的条数（v1.3.1：20 → 500 条） */
+    public static final int MAX_HISTORY = 500;
     // 自定义小程序（多行文本）
     private static final String K_MINIAPPS = "miniapps";
     // 无痕浏览开关
@@ -442,7 +444,7 @@ public class Prefs {
 
     /**
      * 新增一条浏览记录。
-     * 同一个网址只保留最新的一条（会先把旧的删掉），最多存 20 条。
+     * 同一个网址只保留最新的一条（会先把旧的删掉），最多存 {@link #MAX_HISTORY} 条。
      */
     public void addHistory(String title, String url) {
         if (isIncognito()) {
@@ -458,8 +460,8 @@ public class Prefs {
         }
         // 新记录插到最前面
         filtered.add(0, new HistoryItem(title, url, System.currentTimeMillis()));
-        // 只保留最近 20 条
-        while (filtered.size() > 20) {
+        // 只保留最近 MAX_HISTORY 条（v1.3.1 起为 500 条）
+        while (filtered.size() > MAX_HISTORY) {
             filtered.remove(filtered.size() - 1);
         }
         saveHistory(filtered);

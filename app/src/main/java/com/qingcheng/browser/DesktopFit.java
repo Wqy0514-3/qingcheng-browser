@@ -61,17 +61,6 @@ public final class DesktopFit {
      */
     public static final int LAYOUT_WIDTH = DesktopProfile.VIEWPORT_WIDTH;
 
-    // ---------- 诊断页用的运行期状态（v1.3.0 阶段 3） ----------
-    private static volatile int diagScalePercent = 0;   // 最近一次设的初始缩放
-    private static volatile int diagLayoutWidth = -1;   // 最近一次自检量到的布局宽度
-
-    /** 诊断页展示：初始缩放与最近量到的布局宽度 */
-    static String diagnosticsSummary() {
-        String scale = diagScalePercent > 0 ? diagScalePercent + "%" : "未设置";
-        String width = diagLayoutWidth >= 0 ? diagLayoutWidth + "px" : "尚未检测";
-        return "初始缩放 " + scale + " · 最近布局宽度 " + width;
-    }
-
     private DesktopFit() {
     }
 
@@ -88,21 +77,26 @@ public final class DesktopFit {
      * View 级 setInitialScale 是加载前设好的，页面第一帧就按这个比例画，
      * 页面里的 JS 也改不掉它。
      *
-     * 比例 = WebView 实测可用宽度 / 1280。电脑版是强制横屏的，只要调用时
-     * WebView 已经按横屏布局过（Activity 显示中、或转屏完成后），这个宽度
-     * 就是准确的，扣掉了状态栏/导航栏/刘海避让。
+     * 比例 = WebView 实测可用宽度 / 1600。电脑版是强制横屏的，只有 WebView 已经
+     * 按横屏（宽度 >= 高度）布局过，这个宽度才是真正可用的宽度——已经扣掉状态栏、
+     * 导航栏、挖孔避让。
      *
-     * 返回 0 表示现在还量不到宽度（还没布局），调用方应稍后再试。
+     * v1.3.1 修复「电脑模式显示异常」：v1.3.0 曾在 getWidth()==0 时用屏幕长边估算比例。
+     * 屏幕长边没有扣掉横屏时的导航栏 / 挖孔，估算值会比真实可用宽度大 5%~10%，
+     * 首帧页面右侧被裁掉；如果先按竖屏宽度（只有二三百 dp）算出 25%，
+     * 页面更会缩成左边一小块，之后 fit 脚本的兜底范围（0.5~2 倍）也救不回来。
+     * 现在恢复「只按实测宽度」：没布局好、或者还是竖屏窗口，一律返回 0，
+     * 由调用方等转屏/布局完成后再设。
      */
     public static int initialScalePercent(WebView view) {
         if (view == null) {
             return 0;
         }
         int px = view.getWidth();
-        if (px <= 0) {
-            // v1.3.0 首屏适配：WebView 还没布局（getWidth()==0）时，电脑版是强制横屏的，
-            // 用屏幕长边估算可用宽度，让加载前就能把初始缩放定下来。
-            return estimateInitialScalePercent(view.getContext());
+        int py = view.getHeight();
+        // 还没布局，或者窗口还是竖屏（转屏还没完成）：这个宽度不是电脑版可用的宽度
+        if (px <= 0 || py <= 0 || px < py) {
+            return 0;
         }
         float density = view.getResources().getDisplayMetrics().density;
         if (density <= 0) {
@@ -110,26 +104,6 @@ public final class DesktopFit {
         }
         float cssWidth = px / density;
         return DesktopProfile.initialScalePercent(cssWidth);
-    }
-
-    /**
-     * 首屏适配（v1.3.0）：还没量到 WebView 实际宽度时，按屏幕长边（横屏方向）估算初始缩放。
-     * 比例 = 屏幕长边 dp / 1600，clamp 到 25..100；拿不到资源时返回 0。
-     */
-    public static int estimateInitialScalePercent(Context ctx) {
-        if (ctx == null) {
-            return 0;
-        }
-        try {
-            android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-            if (dm == null || dm.density <= 0f) {
-                return 0;
-            }
-            float longSide = Math.max(dm.widthPixels, dm.heightPixels) / dm.density;
-            return DesktopProfile.initialScalePercent(longSide);
-        } catch (Throwable t) {
-            return 0;
-        }
     }
 
     /** 记住每个 WebView 上次设的初始缩放百分比（WebView 没有 getInitialScale） */
@@ -215,7 +189,6 @@ public final class DesktopFit {
             return;
         }
         LAST_SCALE.put(view, pct);
-        diagScalePercent = pct;
         view.setInitialScale(pct);
     }
 
@@ -483,24 +456,28 @@ public final class DesktopFit {
         }
         return "(function(){try{"
                 + "var de=document.documentElement;if(!de){return;}"
+                // v1.3.1：每次适配都从「没有任何 CSS zoom」的原始状态量起，结果只由当前宽度决定。
+                // 旧写法是在已有 zoom 上累乘（cur*z）：Chromium 128 起 CSS zoom 标准化后，
+                // clientWidth / visualViewport 的读数会跟着 zoom 变，累乘会在两个值之间来回震荡
+                // （用户看到的就是页面忽大忽小、显示异常）。先清掉 zoom 再量，
+                // 新旧内核都能稳定收敛到同一个结果（幂等，反复调用不会越缩越小）。
+                + "var had=de.style.zoom;if(had){de.style.zoom='';}"
                 + "var cw=de.clientWidth||0;"
                 // 只处理电脑布局（布局宽 >= 1000）
-                + "if(!(cw>=1000)){return;}"
+                + "if(!(cw>=1000)){if(had){de.style.zoom=had;}return;}"
                 + "var vv=window.visualViewport;"
                 // 可视宽度：现在屏幕上能容纳多少 CSS 像素
                 + "var visCss=(vv&&vv.width)||window.innerWidth||0;"
-                + "if(!(visCss>0)){return;}"
+                + "if(!(visCss>0)){if(had){de.style.zoom=had;}return;}"
                 // 目标：让 cw 宽的布局正好占满 visCss。
-                //   visCss 已经包含了 WebView 当前缩放的效果，所以 z 是"还需要再乘多少"；
-                //   z=1 表示已经正好，不动（幂等，反复调用会收敛，不会越缩越小）。
-                //   z 是累乘到现有 zoom 上的，所以先把当前 zoom 读出来。
+                //   z 是「未缩放的布局」相对可视宽度还需要补的比例；
+                //   z=1 表示已经正好，不动（幂等）。
                 + "var z=visCss/cw;"
-                + "if(!(z>0.5&&z<2)){return;}"
-                // 差 2% 以内认为已经对齐，不再动（避免来回微抖）
+                // 兜底范围放宽到 0.25~4：初始缩放偶尔偏得比较多时也能自己修回来
+                + "if(!(z>0.25&&z<4)){if(had){de.style.zoom=had;}return;}"
+                // 差 2% 以内认为已经对齐：把之前补的 zoom 清掉即可（此时已经是清空状态）
                 + "if(Math.abs(z-1)<0.02){return;}"
-                + "var cur=parseFloat(de.style.zoom)||1;"
-                + "var nz=cur*z;"
-                + "if(nz>0.2&&nz<2){de.style.zoom=nz.toFixed(4);}"
+                + "de.style.zoom=z.toFixed(4);"
                 + "}catch(e){}})()";
     }
 
@@ -551,9 +528,6 @@ public final class DesktopFit {
                     try {
                         double w = Double.parseDouble(value == null ? "0"
                                 : value.replace("\"", "").trim());
-                        if (w > 0) {
-                            diagLayoutWidth = (int) w;
-                        }
                         if (w > 0 && w < minOk) {
                             injectViewport(view);
                             fit(view);
@@ -579,8 +553,6 @@ public final class DesktopFit {
         // 清掉记住的缩放值：手机版会显式设 100%，
         // 不清的话下次切回电脑版可能因为"值没变"而漏设
         LAST_SCALE.remove(view);
-        diagScalePercent = 0;
-        diagLayoutWidth = -1;
         view.evaluateJavascript("(function(){try{"
                 + "window.__qcDesktopOff=1;"
                 + "window.__qcDesktopGuard=0;"

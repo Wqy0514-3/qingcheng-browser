@@ -119,11 +119,4 @@ public final class DesktopSpec {
         }
         return sb.append(']').toString();
     }
-
-    /** 给诊断页用的一行配置摘要 */
-    public static String summary() {
-        return "视口宽度 " + VIEWPORT_WIDTH + "px · Chrome " + CHROME_FULL
-                + " · " + PLATFORM + " " + PLATFORM_VERSION + " " + ARCH + "/" + BITNESS
-                + " · 模拟屏幕 " + SCREEN_WIDTH + "×" + SCREEN_HEIGHT;
-    }
 }

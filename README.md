@@ -1,12 +1,12 @@
 # 青橙浏览器 · QingCheng Browser
 
 一个基于 Android WebView 的**轻量浏览器**，核心特色是「在手机上真正用电脑版网页」：
-电脑模式下网页按桌面宽度排版并整页铺满屏幕，还带一套触控板式鼠标（光标、单击、复制模式拖动选字、
-长按右键菜单、双指滚动/缩放），外接鼠标键盘也能用。
+电脑模式下网页按桌面宽度排版并整页铺满屏幕，还带一套触控板式鼠标（光标、单击、双击按住拖动滑块等元素、复制模式拖动选字、
+双指滚动/缩放），外接鼠标键盘也能用。
 
 单 Activity 风格、无广告 SDK、无统计上报，依赖只有 AndroidX 和 ZXing，**可以完全离线构建**。
 
-当前版本：**v1.3.1（versionCode 75）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
+当前版本：**v1.3.2（versionCode 76）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
 [下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [开发商官网](https://www.myqykj.com/) · [许可证 GPL-3.0](LICENSE)
 
@@ -68,12 +68,14 @@
 - **触控板式鼠标**（`DeskMouse.java`，仅电脑模式启用）：
   - 单指滑动移动光标（相对位移，像笔记本触控板）
   - 单击 = 原生点击（能聚焦输入框、弹输入法、下拉 `<select>`）
-  - 长按 = 右键菜单（打开链接 / 复制链接 / 保存图片 / 复制图片地址 / 复制选中文字 / 刷新）
+  - **双击按住 + 拖动** = 按住鼠标左键拖动光标下的可拖动元素（滑块、滚动条、拖拽手柄等）：
+    先轻点一下，紧接着再按住（或第二下按下后直接拖）；第二次按下很快松手且没动，仍算普通的双击
+  - v1.3.2 起**已彻底删除右键**：长按、双指点击都不再弹右键菜单
   - **复制模式**（功能菜单里手动开启/关闭，默认关）：开启后光标变橙色；单击松开在光标处
     放下橙色起点（此时不点网页，点到链接也不会跳走）→ 再按住拖动选字 → 松手自动复制；
     关闭时拖动只移光标，不会选字、不会误复制
   - 双指滑动 = 滚动**光标所在的最内层容器**（弹窗里滚弹窗）
-  - 双指捏合 = 缩放页面；双指点击 = 右键菜单
+  - 双指捏合 = 缩放页面；双指点击不做任何事（不再当右键）
   - 点击有涟漪反馈，外接鼠标时自动隐藏自绘光标
 - 外接键盘时自动收起软键盘，无键盘时弹输入法
 - 网页里超长弹窗（`position:fixed` 被屏幕裁掉）自动「救援」为可滚动（`scrollRescueJs`）
@@ -119,7 +121,7 @@
 
 支持 **Android 7.0（API 24）及以上**，安装包约 3.2 MB。
 
-1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.3.1.apk`
+1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.3.2.apk`
 2. 点击下载好的文件 → 系统提示「禁止安装未知来源应用」时，点「设置」把**允许安装未知应用**打开，再返回继续
 3. 安装完成，桌面出现「青橙浏览器」图标
 
@@ -128,7 +130,7 @@
 
 ### 微信下载的安装包变成 `.apk.1` 怎么装
 
-用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.3.1.apk.1` —— 微信给后缀偷偷加了个 `.1`，
+用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.3.2.apk.1` —— 微信给后缀偷偷加了个 `.1`，
 目的是防止「点一下就直接安装」。系统按后缀认不出这是安装包，所以点了没反应、或者提示打不开。
 **文件内容完全没坏，青橙浏览器可以直接装它，不需要改名。**
 
@@ -140,7 +142,7 @@
 1. 微信里打开这个文件 → 右上角「···」→ **「用其他应用打开」**
    （有的微信版本是点文件后底部直接出现「其他应用打开」）
 2. 在列表里选 **青橙浏览器**
-3. 青橙会把文件还原成 `qingcheng-browser-v1.3.1.apk` 并复制到自己的缓存，
+3. 青橙会把文件还原成 `qingcheng-browser-v1.3.2.apk` 并复制到自己的缓存，
    然后直接拉起系统安装界面
 4. 第一次会弹「需要授权」——点「去开启」，允许「青橙浏览器」安装未知来源的应用，返回后即开始安装
 
@@ -238,7 +240,7 @@ qingcheng-browser/
 | `WebCapturePermission` | 网页调用麦克风 / 摄像头的授权：确认框、系统权限申请、按网站记住本次选择 |
 | `DesktopProfile` / `core.DesktopSpec` | 电脑模式唯一配置入口：视口 1600px、Chrome 120 / Windows 15.0.0 / x86/64、UA、`Sec-CH-UA-*`、viewport 声明、模拟屏幕 1600×900 |
 | `DesktopFit` | 电脑模式核心：定宽布局、初始缩放、viewport 注入、弹窗滚动救援（参数来自 `DesktopProfile`） |
-| `DeskMouse` / `core.DeskStateMachine` | 触控板光标层：显式鼠标状态机、合成点击/右键菜单、双指滚动与缩放 |
+| `DeskMouse` / `core.DeskStateMachine` | 触控板光标层：显式鼠标状态机、合成点击与按住左键拖动元素、双指滚动与缩放 |
 | `FileActivity` / `FileOpener` / `DocxBridge` | 本地文件与网页文档预览、源码编辑模式（`LocalAssetServer` 提供虚拟 HTTPS 本地资源）；解析预算在 `core.ZipGuard` / `core.PdfBudget` / `core.ImageBudget` / `core.DocumentTextExtractor` / `core.ImageHtml` |
 | `Previewer` / `core.PreviewRedirectPolicy` | 网页文档抓取（带 Cookie/UA/Referer，逐跳检查 30x 重定向来源，跨域剥离敏感头）供预览用 |
 | `QrScanActivity` / `QrImageDecoder` / `WifiQr` | 扫码、相册识别、WiFi 入网 |
@@ -271,7 +273,7 @@ qingcheng-browser/
 - 表单记忆只存本机、不同步：密码用 Android Keystore + AES-256-GCM 加密（已排除系统自动备份），
   但只在 https（或 localhost）顶层页面可用，旧版 WebView（< 88）不支持自动填充；仍不建议把它当唯一的密码库
 - 自动化测试只有 `./gradlew qcSelfTest` 的 69 项纯 Java 自测（覆盖 `core/` 纯逻辑：ZipGuard、PDF/图片预算、更新策略、FormBook 迁移、重定向策略、BlobCodec、状态机等）；
-  涉及 WebView / 系统 API 的部分仍需靠模拟器或真机手工冒烟（v1.3.0 模拟器回归记录见 `docs/v1.3.0-architecture-split-tests.md`，v1.3.1 见 `docs/v1.3.1-desktop-fix.md`）
+  涉及 WebView / 系统 API 的部分仍需靠模拟器或真机手工冒烟（v1.3.0 模拟器回归记录见 `docs/v1.3.0-architecture-split-tests.md`，v1.3.1 见 `docs/v1.3.1-desktop-fix.md`，v1.3.2 见 `docs/v1.3.2-drag-element.md`）
 
 ---
 

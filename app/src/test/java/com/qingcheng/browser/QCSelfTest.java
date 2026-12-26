@@ -870,6 +870,22 @@ public final class QCSelfTest {
             s = DeskStateMachine.next(s, Event.UP);
             eq(State.IDLE, s, "松手 → IDLE");
         });
+        test("DeskStateMachine.双击按住拖动元素循环（v1.3.2）", () -> {
+            State s = DeskStateMachine.next(State.IDLE, Event.DOWN);
+            eq(State.PRESSED, s, "第二下按下 → PRESSED");
+            s = DeskStateMachine.next(s, Event.MOVE_DRAG);
+            eq(State.DRAG_ELEMENT, s, "按住左键拖元素 → DRAG_ELEMENT");
+            s = DeskStateMachine.next(s, Event.MOVE_DRAG);
+            eq(State.DRAG_ELEMENT, s, "持续拖动保持 DRAG_ELEMENT");
+            s = DeskStateMachine.next(s, Event.MOVE_SLOP);
+            eq(State.DRAG_ELEMENT, s, "DRAG_ELEMENT 中收到 MOVE_SLOP 不改变状态");
+            s = DeskStateMachine.next(s, Event.POINTER_DOWN);
+            eq(State.TWO_PENDING, s, "拖元素途中落第二指 → TWO_PENDING");
+            s = DeskStateMachine.next(s, Event.UP);
+            eq(State.IDLE, s, "松手 → IDLE");
+            State s2 = DeskStateMachine.next(DeskStateMachine.next(State.IDLE, Event.DOWN), Event.MOVE_DRAG);
+            eq(State.IDLE, DeskStateMachine.next(s2, Event.UP), "拖元素松手 → IDLE");
+        });
         test("DeskStateMachine.复制模式选字循环", () -> {
             State s = DeskStateMachine.next(State.IDLE, Event.DOWN);
             s = DeskStateMachine.next(s, Event.MOVE_SELECT);
@@ -925,7 +941,7 @@ public final class QCSelfTest {
             eq(State.PRESSED, DeskStateMachine.next(null, Event.DOWN), "null 状态 + DOWN → PRESSED");
         });
         test("DeskStateMachine.IDLE 收到其它事件保持不变", () -> {
-            Event[] evs = {Event.MOVE_SLOP, Event.MOVE_SELECT, Event.POINTER_DOWN, Event.TWO_SCROLL, Event.TWO_PINCH, Event.POINTER_UP};
+            Event[] evs = {Event.MOVE_SLOP, Event.MOVE_DRAG, Event.MOVE_SELECT, Event.POINTER_DOWN, Event.TWO_SCROLL, Event.TWO_PINCH, Event.POINTER_UP};
             for (Event ev : evs) {
                 eq(State.IDLE, DeskStateMachine.next(State.IDLE, ev), "IDLE + " + ev + " → IDLE");
             }
@@ -938,6 +954,9 @@ public final class QCSelfTest {
             check(!DeskStateMachine.isTwoGesture(State.SELECTING), "SELECTING 不是双指");
             check(DeskStateMachine.isSelecting(State.SELECTING), "SELECTING");
             check(!DeskStateMachine.isSelecting(State.DRAG_CURSOR), "DRAG_CURSOR 不是选字");
+            check(DeskStateMachine.isDraggingElement(State.DRAG_ELEMENT), "DRAG_ELEMENT");
+            check(!DeskStateMachine.isDraggingElement(State.DRAG_CURSOR), "DRAG_CURSOR 不是拖元素");
+            check(!DeskStateMachine.isDraggingElement(State.PRESSED), "PRESSED 不是拖元素");
             check(DeskStateMachine.isStreaming(State.TWO_PINCH), "TWO_PINCH 正在转交");
             check(!DeskStateMachine.isStreaming(State.TWO_PENDING), "TWO_PENDING 还没开始转交");
             check(!DeskStateMachine.isStreaming(State.TWO_SCROLL), "TWO_SCROLL 不是转交");

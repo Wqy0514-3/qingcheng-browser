@@ -157,26 +157,10 @@ public class FileActivity extends AppCompatActivity {
 
         // 电脑版 HTML 的「触控板鼠标」：和网址浏览页同一套（DeskMouse）。
         // 只有电脑版接管触摸，手机版整层隐藏，手指操作和以前完全一样。
+        // v1.3.2：右键菜单已整体删除，Host 只剩一个轻提示。
         deskMouse = DeskMouse.attach(this,
                 (android.widget.FrameLayout) findViewById(R.id.file_content), webView,
                 new DeskMouse.Host() {
-                    @Override
-                    public void deskOpenUrl(String url) {
-                        // 本地页面里的链接：在青橙的浏览页里打开
-                        try {
-                            startActivity(new Intent(FileActivity.this, BrowserActivity.class)
-                                    .putExtra(BrowserActivity.EXTRA_URL, url));
-                        } catch (Exception ignored) {
-                        }
-                    }
-
-                    @Override
-                    public void deskSaveImage(String src) {
-                        Toast.makeText(FileActivity.this,
-                                "保存图片请点右上角「保存」，或到浏览页里保存",
-                                Toast.LENGTH_SHORT).show();
-                    }
-
                     @Override
                     public void deskToast(String msg) {
                         Toast.makeText(FileActivity.this, msg, Toast.LENGTH_SHORT).show();

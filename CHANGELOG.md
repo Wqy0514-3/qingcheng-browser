@@ -4,6 +4,25 @@
 
 更早的 1.0.1~1.0.3 未做记录。
 
+## v1.3.2 (76)
+电脑模式手势改造版：**删除右键**，把「双击」从右键入口改成「双击按住并拖动光标下的可拖动元素（滑块、滚动条、拖拽手柄等）」。
+手机模式、单击、双指滚动/缩放、复制模式选字均保持不变，未新增第三方依赖。本版仍不包含正式 Release 签名（沿用调试证书）。
+
+- 新增：电脑模式「双击按住拖动元素」。先轻点一下，紧接着（350ms 内）再按下：
+  按住不动约 220ms，或第二下按下后直接拖动（越出点击容差）→ 状态机进入新状态 `DRAG_ELEMENT`，
+  光标立即跟手移动，同时向 WebView 派发鼠标左键按下（`ACTION_BUTTON_PRESS` + `BUTTON_PRIMARY`）/ 按住移动（`ACTION_MOVE` + `BUTTON_PRIMARY`）/ 松开（`ACTION_BUTTON_RELEASE`），
+  网页里的原生 `<input type=range>`、`overflow` 滚动条、监听 `mousedown/mousemove/mouseup` 的自定义拖拽组件都能拖动；第二次按下很快松手且没动，仍算普通双击
+- 细节：Chromium 对 TOOL_TYPE_MOUSE 的 `ACTION_DOWN/UP` 不转发给渲染进程，必须用 `ACTION_BUTTON_PRESS/RELEASE` 且 `actionButton=BUTTON_PRIMARY`（`@hide`，通过反射 `MotionEvent.setActionButton` 设置）；
+  对未做移动适配的页面，第一下轻点后内核约 300ms 会补发兼容鼠标点击，合成的左键按下统一等到 380ms（`TAP_SETTLE_MS`）后再派发，避免拖动刚开始就被补发的 `mouseup/click` 打断
+- 移除：右键功能整体删除——`DeskMouse` 的右键菜单（`showRightClickMenu` / 命中元素记录 / `rightFired`）、`Host.deskOpenUrl` / `Host.deskSaveImage`、
+  `BrowserActivity.deskSaveImageByUrl`、`trackerJs` 里的 `mousemove` 元素记录钩子；长按（非复制模式）与双指点击不再弹任何菜单
+- 状态机：`core.DeskStateMachine` 增加 `State.DRAG_ELEMENT`、`Event.MOVE_DRAG`、`isDraggingElement()`；
+  拖元素途中落第二指先松开左键再按双指手势处理，被打断 / 切页面 / 切模式时也会补发左键松开
+- 测试：`./gradlew --offline qcSelfTest` 70/70 通过（新增「DeskStateMachine.双击按住拖动元素循环（v1.3.2）」用例）；`assembleRelease` 构建通过；
+  模拟器（Android 模拟器 1080×2340，横屏电脑模式）实测：原生 `input[type=range]` 双击按住拖动 value 连续变化（48→82→73→64）、
+  自定义 JS 滑块（mousedown/mousemove/mouseup 拖拽）拖动生效、双击后立即拖动生效、长按 1.3s 不再弹菜单
+- 文档：新增 `docs/v1.3.2-drag-element.md`；README 触控板说明同步更新
+
 ## v1.3.1 (75)
 问题修复版：针对 v1.3.0 反馈的四类问题——电脑模式显示异常、电脑模式无法双指缩放、设置里的诊断信息、历史记录条数过少。
 电脑模式行为、单 WebView、轻量化设计保持不变，未新增第三方依赖。本版仍不包含正式 Release 签名（沿用调试证书）。

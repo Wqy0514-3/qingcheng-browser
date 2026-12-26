@@ -25,31 +25,32 @@ import com.qingcheng.browser.core.DeskStateMachine;
 import com.qingcheng.browser.core.DeskStateMachine.Event;
 import com.qingcheng.browser.core.DeskStateMachine.State;
 
-import org.json.JSONObject;
-
 /**
  * 电脑模式的「触控板鼠标」（v1.0.29 新增）。
  *
  * 为什么需要它：电脑模式的页面是按 1600 的电脑窗口宽度排版的，元素又小又密，
- * 手机上用手指直接点经常点不中；而且真电脑的网页大量依赖 hover、右键、
+ * 手机上用手指直接点经常点不中；而且真电脑的网页大量依赖 hover、拖动滑块/滚动条、
  * 文字选中拖拽这些鼠标行为，手指根本表达不出来。
  *
  * 现在在网页上面盖一层透明的手势层，把单指手势翻译成鼠标事件：
  *   单指滑动 —— 光标按比例跟着移动（触控板式相对位移，手指不会被光标的箭头挡住）；
  *               滑动只移动光标，绝不选字（v1.0.30 修正：以前被误判成拖拽划选）；
  *   轻点     —— 光标位置左键单击（派发真实触摸，输入框能聚焦、能弹输入法）；
- *   长按     —— 光标位置右键菜单（打开/复制链接、保存/复制图片、刷新）；
+ *   双击按住 + 拖动（v1.3.2）—— 按住左键拖动光标下的可拖动元素（滑块、滚动条、
+ *               拖拽手柄等）：先轻点一下，紧接着再按住（或在第二次按下后直接拖动），
+ *               相当于在光标位置按下鼠标左键；拖动时元素跟着光标走，松手松开左键。
+ *               第二次按下很快松手且没动，仍是普通的第二下单击（双击）。
  *   复制模式（v1.0.42）—— 默认关闭，在「功能菜单」（右上角 ⋮）里手动开启：
  *               开启后触控板变成「选字复制」工具 ——
  *               单击松开：在光标处放下选区起点（橙色小圆点 = 可拖动组件），
  *                        此时不往网页派发点击，免得点到链接/按钮把页面点走；
  *               再按住拖动：从起点拉出选区，选区跟着光标走；
  *               松手：把选中的文字复制进剪贴板，起点自动收起（可以接着点下一个起点）；
- *               长按后拖动同样是选字复制，长按不拖仍是右键菜单；
+ *               长按后拖动同样是选字复制，长按不拖松手不做任何事；
  *               双指滑动/捏合照旧滚动、缩放。
  *               关闭时就是普通触控板：拖动只移光标，不会选字、不会误复制。
  *               （v1.0.41 的「单击松手定起点 → 450ms 内按住拖动」并入这里，且不再限时）
- *   双指点击 —— 右键单击（撤销内核里那次手势，直接弹右键菜单）；
+ *   双指点击 —— v1.3.2 起不再弹右键菜单（右键功能已整体删除），双指点一下不做任何事；
  *   双指滑动 —— 滚动「光标所在位置」的那一层。做法：双指位移攒在 Java 里，
  *               页面里的 requestAnimationFrame 循环每帧来取走并滚光标下的容器 ——
  *               弹窗里滚弹窗，弹到底才链到页面。
@@ -67,12 +68,8 @@ import org.json.JSONObject;
  */
 public final class DeskMouse {
 
-    /** 上层页面要做的事：打开链接 / 保存图片 / 提示 */
+    /** 上层页面要做的事：提示（v1.3.2 起右键菜单已删除，只剩 toast） */
     public interface Host {
-        void deskOpenUrl(String url);
-
-        void deskSaveImage(String src);
-
         void deskToast(String msg);
     }
 
@@ -80,11 +77,21 @@ public final class DeskMouse {
     private static final float GAIN = 2.0f;
     // 一次「轻点」允许的最大位移（超过就算拖动光标，不点击）
     private static final int TAP_SLOP_DP = 10;
-    // 按住不动多久算「长按右键」
+    // 复制模式：按住不动多久进入「拖动选字」
     private static final long LONG_PRESS_MS = 480;
     // 轻点持续超过这个时间就不当点击了（防止长按后松手又点一下）
     private static final long TAP_MAX_MS = 300;
-    // 双指按下后位移小于这个距离、时间短于下面这个值，就算「双指点击 = 右键」
+    // 双击判定：上一次轻点松手后多久之内再次按下，算「双击」的第二下
+    // （两次轻点之间的间隔；Android 系统默认双击间隔是 300ms，这里稍微放宽一点）
+    private static final long DOUBLE_TAP_TIMEOUT_MS = 350;
+    // 双击的第二下按住多久（不动也算）开始「按住左键拖元素」；
+    // 第二下按下后直接拖动的，位移超过点击容差就立刻开始，不用等这个时间
+    private static final long DRAG_HOLD_MS = 220;
+    // 第一下轻点松手后，Chromium 对未做移动适配的页面要过约 300ms 才补发兼容鼠标点击
+    // (mousedown/mouseup/click)；双击拖元素时合成的左键按下至少等到这时再发，
+    // 否则补发的 mouseup/click 会把刚开始的拖动打断
+    private static final long TAP_SETTLE_MS = 380;
+    // 双指按下后位移小于这个距离、时间短于下面这个值，就算「双指点击」
     private static final int TWO_TAP_SLOP_DP = 14;
     private static final long TWO_TAP_MAX_MS = 340;
     // 双指手势分类容差：中心位移或两指间距变化超过它才判定是「滑动」还是「捏合」
@@ -112,7 +119,12 @@ public final class DeskMouse {
     private float lastX, lastY;            // 上一次手指位置
     private float touchDist;               // 从上一次移动算起的累计位移
     private boolean moved;                 // 本次手势是否已超出点击容差
-    private boolean rightFired;            // 长按/双指右键已触发
+    // v1.3.2 双击按住拖动元素：
+    private boolean doubleTapPress;        // 这次按下是「双击」的第二下（上一次轻点后很快又按下）
+    private long lastTapUpAt;              // 上一次「轻点并派发左键单击」的松手时刻（EventTime）
+    private boolean elemDragging;          // 已向网页派发鼠标左键按下（正在拖元素）
+    private long elemDragDownTime;         // 合成鼠标左键手势的 downTime
+    private long elemDragTapUpAt;          // 这次双击对应的「第一下轻点松手时刻」（EventTime）
     // v1.3.0 阶段 3：显式手势状态机（纯逻辑表见 core.DeskStateMachine）。
     // 以前 webStreaming / twoGesture / twoMode / selecting 四个标记互相组合，
     // 现在任一时刻只可能处于 DeskStateMachine.State 的一种状态。
@@ -142,12 +154,12 @@ public final class DeskMouse {
     private boolean selAnchorValid;        // 光标处已经放下选区起点（下一次按住拖动 = 拉选区）
     private float anchorX, anchorY;        // 起点的位置（容器坐标，画橙色起点标记用）
     private boolean chainPress;            // 本次按下是不是「单击松开后再次按住」（拉选区的第二步）
-    private boolean selectMoved;           // 本次拖动真的动过（区分长按未拖动 = 右键菜单）
-    private boolean selectByLongPress;     // 这次选字是长按触发的（没拖动就弹右键菜单）
+    private boolean selectMoved;           // 本次拖动真的动过（区分长按未拖动 = 只是放下了起点）
+    private boolean selectByLongPress;     // 这次选字是长按触发的（没拖动松手不做任何事）
     private float selectDist;              // 进入选字状态后手指真正移动的累计距离（滤掉长按时的抖动）
     private boolean selUpdatePosted;       // 选区的 JS 刷新是否已排期
 
-    // 双指手势：用来区分「双指点击」（右键）和「双指滑动」（滚动/缩放）
+    // 双指手势：用来区分「双指点击」（v1.3.2 起不做任何事）和「双指滑动」（滚动/缩放）
     private float twoStartX, twoStartY;
     private float twoMaxMove;
     private long twoStartTime;
@@ -160,22 +172,33 @@ public final class DeskMouse {
     private final Object scrollLock = new Object();
     private float scrollDx, scrollDy;      // 攒下的位移（容器物理像素）
     private volatile int scrollVW, scrollVH; // 当前容器宽高（物理像素）
-    private boolean trackerInstalled;      // 记录鼠标位置 / 选字 / 滚动的脚本是否已装好
+    private boolean trackerInstalled;      // 选字 / 滚动的脚本是否已装好
     private boolean scrollingFlagged;      // 是否已经告诉页面「正在滑动」
 
     private final Runnable longPressTask = new Runnable() {
         @Override
         public void run() {
-            if (enabled && state == State.PRESSED) {
-                if (copyMode) {
-                    // 复制模式：长按进入「按住拖动选字」状态。
-                    // 接着拖动 → 选字、松手复制；不拖动直接松手 → 仍弹原来的右键菜单。
-                    beginSelect(true);
-                } else {
-                    // 普通触控板：长按就是右键菜单（和 v1.0.40 一样，不进入选字）。
-                    rightFired = true;
-                    showRightClickMenu();
-                }
+            // v1.3.2：右键菜单已删除，长按只在复制模式下有意义（进入「按住拖动选字」）。
+            if (enabled && state == State.PRESSED && copyMode) {
+                // 复制模式：长按进入「按住拖动选字」状态。
+                // 接着拖动 → 选字、松手复制；不拖动直接松手 → 什么都不做。
+                beginSelect(true);
+            }
+        }
+    };
+
+    /** v1.3.2 双击按住：第二次按下后按住不动超过 DRAG_HOLD_MS → 开始按住左键拖元素 */
+    private final Runnable dragHoldTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!enabled || copyMode || !doubleTapPress) {
+                return;
+            }
+            if (state == State.PRESSED) {
+                transition(Event.MOVE_DRAG);     // PRESSED → DRAG_ELEMENT
+            }
+            if (state == State.DRAG_ELEMENT) {
+                beginElementDrag();              // 真正派发鼠标左键按下（等第一下的补发点击走完）
             }
         }
     };
@@ -251,7 +274,7 @@ public final class DeskMouse {
     /**
      * 「复制模式」开关（v1.0.42）：由功能菜单（右上角 ⋮）里的「开启/关闭复制模式」调用。
      *
-     * 关闭（默认）：普通触控板 —— 单击、单指拖光标、长按右键菜单，拖动不选字。
+     * 关闭（默认）：普通触控板 —— 单击、单指拖光标、双击按住拖动滑块等元素，拖动不选字。
      * 开启：单击松开放下选区起点（橙色圆点），再按住拖动拉选区，松手复制；
      *       单击不再往网页派发点击，避免选字时点到链接把页面点走。
      */
@@ -275,7 +298,7 @@ public final class DeskMouse {
         return copyMode;
     }
 
-    /** 页面加载完成时调一次：装一个只记录「鼠标最后经过的元素」的小脚本，右键菜单要用 */
+    /** 页面加载完成时调一次：装一个用于复制模式选字 / 双指滚动的小脚本（v1.3.2 起不再给右键菜单记录元素） */
     public void onPageFinished() {
         trackerInstalled = false;
         if (enabled) {
@@ -305,10 +328,9 @@ public final class DeskMouse {
     }
 
     /**
-     * 页面里的小工具脚本（v1.0.41 重写）：
-     *   1. 记录光标最后经过的元素（右键菜单判断链接/图片用）；
-     *   2. 新复制手势的选区：__qcSelAnchorAt / __qcSelUpdate / __qcSelText；
-     *   3. 双指滚动引擎：页面自己用 requestAnimationFrame 每帧来 QCDesk.pullScroll()
+     * 页面里的小工具脚本（v1.0.41 重写；v1.3.2 删掉右键菜单专用的元素记录）：
+     *   1. 复制模式的选区：__qcSelAnchorAt / __qcSelUpdate / __qcSelText；
+     *   2. 双指滚动引擎：页面自己用 requestAnimationFrame 每帧来 QCDesk.pullScroll()
      *      取走最新位移并滚动（和屏幕刷新同拍），不再由 Java 每 16ms 调一遍脚本。
      *
      * 滚动引擎这一版重点修的几件事（用户反馈「有的网站双指滑动慢」）：
@@ -327,10 +349,6 @@ public final class DeskMouse {
 (function(){
 if(window.__qcDeskHook)return;
 window.__qcDeskHook=1;
-window.__qcDeskEl=null;window.__qcDeskX=0;window.__qcDeskY=0;
-document.addEventListener('mousemove',function(e){
-window.__qcDeskEl=e.target;window.__qcDeskX=e.clientX;window.__qcDeskY=e.clientY;
-},true);
 
 /* 物理坐标(容器像素) -> 页面 CSS 坐标 */
 window.__qcCssPoint=function(cx,cy,vw,vh){
@@ -769,9 +787,14 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 downY = lastY = e.getY();
                 touchDist = 0;
                 moved = false;
-                rightFired = false;
                 twoMaxMove = 0;
                 transition(Event.DOWN);                // 任何残留都清掉：状态机进入 PRESSED
+                // v1.3.2 双击判定：上一次轻点（已派发左键单击）松手后很快又按下 → 这是双击的第二下。
+                // 复制模式下不参与（复制模式单击只是放选区起点，不是点击）。
+                doubleTapPress = !copyMode && lastTapUpAt > 0
+                        && (e.getEventTime() - lastTapUpAt) <= DOUBLE_TAP_TIMEOUT_MS;
+                elemDragTapUpAt = doubleTapPress ? lastTapUpAt : 0;
+                lastTapUpAt = 0;                       // 上一次轻点最多只配对一次双击
                 // v1.0.42 复制模式：单击松开在光标处放下起点后，
                 // 接下来这一次按下就是「再次点击按住拖动」的第二步（不再限时，
                 // 起点一直有效，直到拉完一次选区松手、双指操作、或又单击换了起点）。
@@ -785,14 +808,30 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 selUpdatePosted = false;
                 ui.removeCallbacks(selUpdateTask);
                 ui.removeCallbacks(longPressTask);
-                ui.postDelayed(longPressTask, LONG_PRESS_MS);
+                ui.removeCallbacks(dragHoldTask);
+                if (copyMode) {
+                    // 只有复制模式还保留长按（进入拖动选字）；普通模式长按不再弹右键菜单
+                    ui.postDelayed(longPressTask, LONG_PRESS_MS);
+                } else if (doubleTapPress) {
+                    // 双击的第二下：按住不动超过 DRAG_HOLD_MS 就开始「按住左键拖元素」；
+                    // 如果按下后直接拖动，在 ACTION_MOVE 越过点击容差时立刻开始，不用等
+                    long sinceTap = e.getEventTime() - elemDragTapUpAt;
+                    ui.postDelayed(dragHoldTask, Math.max(DRAG_HOLD_MS, TAP_SETTLE_MS - sinceTap));
+                }
                 return true;
             }
             case MotionEvent.ACTION_POINTER_DOWN: {
                 // 第二根手指落下：先不急着交出触摸，等手指动起来再判定是
                 // 「滑动」（滚光标所在区域）还是「捏合」（缩放页面）。
-                // 同时记下「双指起点」，松手时如果几乎没动，就当作双指点击 = 右键。
+                // v1.3.2：双指点击不再当右键，只用来和双指滑动/捏合区分（都不触发任何点击）。
                 ui.removeCallbacks(longPressTask);
+                ui.removeCallbacks(dragHoldTask);
+                doubleTapPress = false;
+                lastTapUpAt = 0;
+                if (state == State.DRAG_ELEMENT) {
+                    // 正按住左键拖元素时又落第二指：先把左键松开，再按双指手势处理
+                    endElementDrag(false);
+                }
                 if (isSelecting()) {                 // 拖选到一半又落第二根手指：放弃这次选字
                     selectMoved = false;
                     selectByLongPress = false;
@@ -848,7 +887,18 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 if (!moved && (totalX > slop || totalY > slop)) {
                     moved = true;
                     ui.removeCallbacks(longPressTask);   // 手指动了就不算长按
-                    if (chainPress && selAnchorValid) {
+                    ui.removeCallbacks(dragHoldTask);
+                    if (doubleTapPress && !copyMode) {
+                        // v1.3.2 双击的第二下按下后直接拖动 → 立刻开始拖元素（PRESSED → DRAG_ELEMENT）
+                        // 光标马上跟手；鼠标左键按下等第一下的补发点击走完再派发
+                        transition(Event.MOVE_DRAG);
+                        long remain = TAP_SETTLE_MS - (e.getEventTime() - elemDragTapUpAt);
+                        if (remain <= 0) {
+                            beginElementDrag();
+                        } else {
+                            ui.postDelayed(dragHoldTask, remain);
+                        }
+                    } else if (chainPress && selAnchorValid) {
                         // 复制模式：刚单击松开放下起点，这次按下并拖动 → 进入「按住拖动选字」。
                         // 起点是上一步单击时记下的位置，拖动时选区跟着光标走。
                         transition(Event.MOVE_SELECT);   // PRESSED → SELECTING
@@ -858,10 +908,17 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                         chainPress = false;
                     } else {
                         transition(Event.MOVE_SLOP);     // PRESSED → DRAG_CURSOR
+                        lastTapUpAt = 0;                 // 移动了光标，之前那次轻点不再和下次按下凑双击
                     }
                 }
                 if (!moved) {
                     return true;                          // 还没到点击容差，连光标都不动
+                }
+                if (state == State.DRAG_ELEMENT) {
+                    // v1.3.2 按住左键拖元素：光标照常跟手走，鼠标左键按住移动
+                    moveCursor(dx, dy);
+                    dragElementMove();
+                    return true;
                 }
                 if (isSelecting()) {
                     // 拖动选字：光标照常跟手走，选区从起点一直拉到光标处；松手才复制
@@ -900,15 +957,23 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
             }
             case MotionEvent.ACTION_UP: {
                 ui.removeCallbacks(longPressTask);
+                ui.removeCallbacks(dragHoldTask);
                 setScrollingFlag(false);
+                if (state == State.DRAG_ELEMENT) {
+                    // v1.3.2 拖元素松手：松开鼠标左键，这次手势到此结束（不再补一次点击）
+                    endElementDrag(true);
+                    doubleTapPress = false;
+                    lastTapUpAt = 0;
+                    transition(Event.UP);            // DRAG_ELEMENT → IDLE
+                    return true;
+                }
                 if (isSelecting()) {
                     // 复制模式：松手 → 只有「真正拖动过」才复制拖动选中的文字。
-                    // 长按进入选字但没拖动就松手 → 仍弹原来的右键菜单（打开链接/保存图片等）。
+                    // 长按进入选字但没拖动就松手 → v1.3.2 起什么都不做（右键菜单已删除）。
                     transition(Event.UP);            // SELECTING → IDLE
                     selUpdatePosted = false;
                     ui.removeCallbacks(selUpdateTask);
                     boolean dragged = selectMoved;
-                    boolean byLongPress = selectByLongPress;
                     selectMoved = false;
                     selectByLongPress = false;
                     selAnchorValid = false;          // 一次拖动结束，起点收起（要再复制就重新点起点）
@@ -917,21 +982,17 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                     if (dragged) {
                         updateSelectionJs();          // 用松手时的最终光标位置收尾
                         copySelectionNow();
-                    } else if (byLongPress) {
-                        showRightClickMenu();
                     }
                     return true;
                 }
                 if (isWebStreaming()) {
-                    // 双指几乎没动、时间又短 → 双指点击。先给内核发 CANCEL 撤销这次手势
-                    //（否则它可能判成一次点击/惯性），再弹右键菜单。
+                    // 双指几乎没动、时间又短 → 双指点击：给内核发 CANCEL 撤销这次手势
+                    //（否则它可能判成一次点击/惯性）。v1.3.2 起双指点击不再弹右键菜单。
                     boolean twoTap = twoMaxMove < TWO_TAP_SLOP_DP * density
                             && (e.getEventTime() - twoStartTime) <= TWO_TAP_MAX_MS;
                     if (twoTap) {
                         cancelWebStream(e);
-                        rightFired = true;
                         resetGesture();              // TWO_PINCH → IDLE
-                        showRightClickMenu();
                     } else {
                         forwardUp(e);
                         transition(Event.UP);        // TWO_PINCH → IDLE
@@ -939,35 +1000,30 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                     return true;
                 }
                 if (isTwoGesture()) {
-                    // 滚动模式不走到这（位移已经交给网页脚本滚完就结束）；
-                    // 这里只在「双指原地点击 = 右键」时收尾。
-                    boolean twoTap = twoMaxMove < TWO_TAP_SLOP_DP * density
-                            && (e.getEventTime() - twoStartTime) <= TWO_TAP_MAX_MS;
-                    if (twoTap && !rightFired) {
-                        rightFired = true;
-                        showRightClickMenu();
-                    }
+                    // 双指点击 / 双指滚动结束：v1.3.2 起不做任何事（右键菜单已删除）
                     resetGesture();
                     return true;
                 }
                 final long held = e.getEventTime() - downTime;
-                if (rightFired) {
-                    rightFired = false;                  // 右键菜单已经弹过，松手不再点击
-                    transition(Event.UP);
-                    return true;
-                }
                 if (!moved && held <= TAP_MAX_MS) {
                     doTap();                             // 单击松开：普通模式点一下；复制模式放下选区起点
+                    // 普通模式的轻点记下松手时刻：接下来很快再按下就是「双击」
+                    if (!copyMode) {
+                        lastTapUpAt = e.getEventTime();
+                    }
                 }
+                doubleTapPress = false;
                 transition(Event.UP);
                 return true;
             }
             case MotionEvent.ACTION_CANCEL: {
                 ui.removeCallbacks(longPressTask);
+                ui.removeCallbacks(dragHoldTask);
                 setScrollingFlag(false);
                 if (isWebStreaming()) {
                     cancelWebStream(e);
                 }
+                endElementDrag(false);                   // 拖元素途中被打断：把左键松开，别让页面卡在拖拽状态
                 transition(Event.CANCEL);
                 resetGesture();
                 return true;
@@ -1121,11 +1177,15 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
     }
 
     private void resetGesture() {
+        // 拖元素途中被强制复位（切页面 / 双指打断 / 切模式）：先松开左键，别让页面一直以为按键没抬
+        endElementDrag(false);
         transition(Event.RESET);                 // 任何状态 → IDLE
         ui.removeCallbacks(longPressTask);
+        ui.removeCallbacks(dragHoldTask);
         ui.removeCallbacks(selUpdateTask);
         moved = false;
-        rightFired = false;
+        doubleTapPress = false;
+        lastTapUpAt = 0;
         touchDist = 0;
         twoMaxMove = 0;
         webStreamDownTime = 0;
@@ -1140,6 +1200,78 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
             scrollDy = 0;
         }
         setScrollingFlag(false);
+    }
+
+    // ============================================================
+    //  双击按住拖动元素（v1.3.2）：滑块、滚动条、拖拽手柄等
+    // ============================================================
+
+    /**
+     * 开始「按住左键拖元素」：向 WebView 派发一次鼠标左键按下。
+     *
+     * 用带 TOOL_TYPE_MOUSE + SOURCE_MOUSE 的 MotionEvent（和 hover 事件同一套），
+     * 内核把它当成真实鼠标在 (cx, cy) 按下左键：命中光标下的滑块/滚动条/可拖动元素，
+     * 之后 MOVE 带着 BUTTON_PRIMARY 拖动，UP 松开。
+     * 不用手指触摸流的原因：电脑模式下手指的触摸拖拽会被内核当成「滚动页面/选字」，
+     * 而网页里大量可拖动组件只监听鼠标事件（mousedown/mousemove/mouseup）。
+     */
+    private void beginElementDrag() {
+        if (!enabled || copyMode || elemDragging || state != State.DRAG_ELEMENT) {
+            return;                                 // 状态机已进入 DRAG_ELEMENT，这里只负责派发鼠标左键按下
+        }
+        ui.removeCallbacks(dragHoldTask);
+        ui.removeCallbacks(longPressTask);
+        elemDragging = true;
+        elemDragDownTime = SystemClock.uptimeMillis();
+        try {
+            web.requestFocus();
+            MotionEvent down = buildMouse(MotionEvent.ACTION_BUTTON_PRESS, cx, cy,
+                    MotionEvent.BUTTON_PRIMARY, elemDragDownTime, elemDragDownTime);
+            setActionButton(down, MotionEvent.BUTTON_PRIMARY);
+            web.dispatchTouchEvent(down);
+            down.recycle();
+        } catch (Throwable ignored) {
+        }
+        cursor.showRipple(cx, cy, true);
+        android.util.Log.d("QCMouse", "elem drag down at " + (int) cx + "," + (int) cy);
+    }
+
+    /** 拖元素过程中手指移动：光标已经跟手移过，这里把新位置作为「左键按住移动」发给网页 */
+    private void dragElementMove() {
+        if (!elemDragging) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        try {
+            MotionEvent mv = buildMouse(MotionEvent.ACTION_MOVE, cx, cy,
+                    MotionEvent.BUTTON_PRIMARY, elemDragDownTime, now);
+            web.dispatchTouchEvent(mv);
+            mv.recycle();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 结束拖元素：派发鼠标左键松开；resync 时再补一次 hover，让 :hover 回到当前位置的元素上 */
+    private void endElementDrag(boolean resync) {
+        if (!elemDragging) {
+            return;
+        }
+        elemDragging = false;
+        long now = SystemClock.uptimeMillis();
+        try {
+            MotionEvent up = buildMouse(MotionEvent.ACTION_BUTTON_RELEASE, cx, cy, 0,
+                    elemDragDownTime, now);
+            setActionButton(up, MotionEvent.BUTTON_PRIMARY);
+            web.dispatchTouchEvent(up);
+            up.recycle();
+        } catch (Throwable ignored) {
+        }
+        elemDragDownTime = 0;
+        if (resync) {
+            lastHoverAt = 0;
+            syncHover();
+        }
+        android.util.Log.d("QCMouse", "elem drag up at " + (int) cx + "," + (int) cy);
     }
 
     /** 拖动选字中：每约一帧刷新一次页面选区（节流，避免每个触摸点都跑一次 JS） */
@@ -1269,6 +1401,16 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
                 new MotionEvent.PointerCoords[]{pc},
                 0, buttonState, 1f, 1f, 0, 0,
                 InputDevice.SOURCE_MOUSE, 0);
+    }
+
+    /** setActionButton 是 @hide API：用反射设置「本次按下/松开的按键」，失败不影响主流程 */
+    private static void setActionButton(MotionEvent ev, int button) {
+        try {
+            java.lang.reflect.Method m = MotionEvent.class.getMethod("setActionButton", int.class);
+            m.invoke(ev, button);
+        } catch (Throwable t) {
+            android.util.Log.d("QCMouse", "setActionButton fail: " + t);
+        }
     }
 
     /** 光标移动：发 hover 事件，网页里的 :hover 样式、mousemove 脚本都会响应 */
@@ -1408,40 +1550,6 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
         webStreamDownTime = 0;
     }
 
-    // ============================================================
-    //  长按 = 右键菜单
-    // ============================================================
-
-    private void showRightClickMenu() {
-        cursor.showRipple(cx, cy, true);
-        final String js =
-                "(function(){var el=window.__qcDeskEl;if(!el)return '';"
-                        + "var a=null,img=null;"
-                        + "try{a=el.closest?el.closest('a'):null;}catch(e){}"
-                        + "try{img=(el.tagName==='IMG')?el:(el.querySelector?el.querySelector('img'):null);}"
-                        + "catch(e){}"
-                        + "var txt='';try{txt=(el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim();}"
-                        + "catch(e){}"
-                        + "if(txt.length>120)txt=txt.substring(0,120);"
-                        + "var inp='';try{"
-                        + "var t=el.tagName?el.tagName.toUpperCase():'';"
-                        + "if(t==='INPUT'||t==='TEXTAREA'||el.isContentEditable)inp=t||'EDITOR';"
-                        + "}catch(e){}"
-                        + "var sel='';try{sel=String(window.getSelection()||'').trim();}catch(e){}"
-                        + "if(sel.length>4000)sel=sel.substring(0,4000);"
-                        + "return JSON.stringify({href:a?(a.href||''):'',"
-                        + "src:img?(img.currentSrc||img.src||''):'',"
-                        + "text:txt,input:inp,sel:sel});})();";
-        try {
-            web.evaluateJavascript(js, value -> {
-                String json = unquote(value);
-                showMenuFromHit(json);
-            });
-        } catch (Throwable t) {
-            showMenuFromHit("");
-        }
-    }
-
     /** evaluateJavascript 回传的是带引号的 JSON 字符串，先还原成对象字符串 */
     private String unquote(String value) {
         if (value == null) {
@@ -1471,95 +1579,6 @@ if(window.__qcScrolling){try{window.__qcScrollBegin();}catch(e){}}
             return "";
         }
         return v;
-    }
-
-    private void showMenuFromHit(String json) {
-        String href = "";
-        String src = "";
-        String sel = "";
-        try {
-            if (json != null && !json.isEmpty()) {
-                JSONObject o = new JSONObject(json);
-                href = o.optString("href", "");
-                src = o.optString("src", "");
-                sel = o.optString("sel", "");
-            }
-        } catch (Throwable ignored) {
-        }
-
-        final java.util.ArrayList<String> items = new java.util.ArrayList<>();
-        final java.util.ArrayList<String> acts = new java.util.ArrayList<>();
-        if (!href.isEmpty()) {
-            items.add("打开链接");
-            acts.add("open");
-            items.add("复制链接地址");
-            acts.add("copy_href");
-        }
-        if (!src.isEmpty()) {
-            items.add("保存这张图片");
-            acts.add("save_img");
-            if (!src.startsWith("data:")) {
-                items.add("复制图片地址");
-                acts.add("copy_src");
-            }
-        }
-        if (!sel.isEmpty()) {
-            items.add("复制选中的文字");
-            acts.add("copy_sel");
-        }
-        items.add("复制网页地址");
-        acts.add("copy_page_url");
-        items.add("刷新页面");
-        acts.add("reload");
-        if (items.isEmpty()) {
-            return;
-        }
-        final String fHref = href;
-        final String fSrc = src;
-        final String fSel = sel;
-        QCDialog.actions(activity, "网页右键",
-                fHref.isEmpty() ? "光标位置" : shortUrl(fHref),
-                items.toArray(new String[0]),
-                index -> {
-                    String act = acts.get(index);
-                    switch (act) {
-                        case "open":
-                            host.deskOpenUrl(fHref);
-                            break;
-                        case "copy_href":
-                            copy(fHref);
-                            host.deskToast("已复制链接");
-                            break;
-                        case "save_img":
-                            host.deskSaveImage(fSrc);
-                            break;
-                        case "copy_src":
-                            copy(fSrc);
-                            host.deskToast("已复制图片地址");
-                            break;
-                        case "copy_sel":
-                            copy(fSel);
-                            host.deskToast("已复制选中文字");
-                            break;
-                        case "copy_page_url":
-                            copy(web.getUrl());
-                            host.deskToast("已复制网页地址");
-                            break;
-                        case "reload":
-                            web.reload();
-                            break;
-                        default:
-                            break;
-                    }
-                }, null);
-    }
-
-    private String shortUrl(String url) {
-        String u = url;
-        if (u.length() > 60) {
-            u = u.substring(0, 57) + "…";
-        }
-        return u;
     }
 
     // ============================================================

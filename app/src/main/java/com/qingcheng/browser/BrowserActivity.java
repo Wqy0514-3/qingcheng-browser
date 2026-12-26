@@ -261,22 +261,11 @@ public class BrowserActivity extends AppCompatActivity {
         setupWebView();
 
         // 电脑模式的「触控板鼠标」：网页上面盖一层手势层，单指移动光标、
-        // 轻点左键、长按右键、按住拖动、双指滚动/缩放。手机模式整层隐藏，
+        // 轻点左键、双击按住拖动滑块等元素、按住拖动、双指滚动/缩放。手机模式整层隐藏，
         // 触摸照旧全归 WebView，不会影响原来的顺手程度。
+        // v1.3.2：右键菜单已整体删除，Host 只剩一个轻提示。
         deskMouse = DeskMouse.attach(this, (FrameLayout) browserContent, webView,
                 new DeskMouse.Host() {
-                    @Override
-                    public void deskOpenUrl(String url) {
-                        if (url != null && !url.trim().isEmpty()) {
-                            webView.loadUrl(url);
-                        }
-                    }
-
-                    @Override
-                    public void deskSaveImage(String src) {
-                        deskSaveImageByUrl(src);
-                    }
-
                     @Override
                     public void deskToast(String msg) {
                         uiToast(msg);
@@ -748,8 +737,8 @@ public class BrowserActivity extends AppCompatActivity {
                     needRestoreCache = false;
                     view.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
                 }
-                // 电脑模式：给新页面装「鼠标最后经过哪个元素」的记录脚本，
-                // 右键菜单（打开链接 / 保存图片）要靠它判断光标下面是啥
+                // 电脑模式：给新页面装复制模式选字 / 双指滚动用的小脚本
+                // （v1.3.2 起右键菜单已删除，不再需要记录「鼠标最后经过哪个元素」）
                 if (deskMouse != null) {
                     deskMouse.onPageFinished();
                 }
@@ -2596,30 +2585,6 @@ public class BrowserActivity extends AppCompatActivity {
             uiToast("这张图片的地址不支持保存");
         }
         return true;
-    }
-
-    /**
-     * 电脑模式右键菜单里的「保存这张图片」。
-     *
-     * 走的是和长按图片同一套保存逻辑：普通 http(s) 图片交给系统下载器，
-     * blob:/data: 这类网页现生成的地址先读成 dataURL 再落盘。
-     */
-    private void deskSaveImageByUrl(String src) {
-        if (src == null || src.trim().isEmpty()) {
-            uiToast("暂时拿不到这张图片的地址，请重试");
-            return;
-        }
-        if (src.startsWith("blob:") || src.startsWith("data:")) {
-            saveSpecialLink(src, null);
-        } else if (UrlSafety.isHttpOrHttps(src)) {
-            PendingJob job = new PendingJob();
-            job.url = src;
-            job.mime = "image/png";
-            job.name = availableName(parseFileName(null, null, src, "image/png"));
-            enqueue(job);
-        } else {
-            uiToast("这张图片的地址不支持保存");
-        }
     }
 
     /**

@@ -6,8 +6,10 @@
 --><data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="qc_forms.xml" />
+        <exclude domain="sharedpref" path="qc_translate.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="qc_forms.xml" />
+        <exclude domain="sharedpref" path="qc_translate.xml" />
     </device-transfer>
 </data-extraction-rules>

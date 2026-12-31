@@ -4,6 +4,38 @@
 
 更早的 1.0.1~1.0.3 未做记录。
 
+## v1.4.0 (77)
+AI 翻译版：**不内置任何密钥和服务商**，由用户自己填写 OpenAI 兼容接口的「接口地址 + API 密钥 + 模型名称」来翻译网页；
+提供整页实时翻译、段落点译、划词翻译三种用法，设置页与网页功能菜单都能开关；未新增第三方依赖，仍沿用调试证书。
+
+- 新增：**AI 翻译设置页**（设置 → AI 翻译 → AI 翻译设置，`TranslateSettingsActivity`）——接口地址（Base URL 或完整 `/chat/completions`，
+  只填域名自动补 `/v1/chat/completions`，局域网 / 本机地址没写协议按 `http://`）、API 密钥、模型名称、7 个常用接口一键填入
+  （DeepSeek / 通义千问 / 智谱 GLM / Kimi / OpenAI / 硅基流动 / Ollama 本地，仅填地址与示例模型名）、源语言 / 目标语言选择、
+  「测试连接」、保存；API 密钥用 Android Keystore + AES-256-GCM 加密保存，`qc_translate.xml` 排除出系统备份与换机迁移
+- 新增：**设置页「AI 翻译」分区**——实时翻译总开关（未配置 AI 时不允许打开并引导去配置）、源语言（18 种，默认自动检测）、
+  翻译成（17 种，默认简体中文）、AI 翻译设置入口（右侧显示「未配置 / 译成 xx」）
+- 新增：**网页功能菜单（悬浮按钮弹出菜单 + 全屏菜单）**——「开启 / 关闭实时翻译」「开启 / 关闭段落点译」「翻译选中文字」「翻译设置」；
+  网页里开关与设置页是同一个开关，关闭实时翻译会把当前页面恢复成原文
+- 新增：**整页实时翻译**——网页加载完成后自动收集正文可译文字（跳过 `script/style/noscript/pre/code/textarea/input/select/svg/canvas/iframe`、
+  `translate="no"`、`.notranslate`、`contenteditable`、纯数字/符号、超长节点），分批（每批 ≤12 段且 ≤1000 字符）发给 AI 并就地替换，
+  保留原文字首尾空白；`MutationObserver` 继续翻译动态加载的新内容；已是目标语言的文字自动跳过（中/日/韩/俄/阿/泰/印地按文字种类判断）；
+  无痕浏览时不自动整页翻译（会提示一次），手动点译 / 划词仍可用；实时请求失败时停止本轮并提示原因，不连续刷屏
+- 新增：**选择性翻译（段落点译）**——开启后点网页任意段落（`p/h1-h6/li/td/th/dt/dd/blockquote/figcaption` 或纯文字 `div` 等）
+  只翻译这一段并原地替换、淡青高亮；再点一下切回原文 / 译文且不重复请求；链接、按钮、输入框、下拉框、可编辑区域不拦截；
+  翻译中段落有 pending 标记，失败清理标记不改原文
+- 新增：**选择性翻译（划词）**——网页选中文字后选区旁出现「译」小悬浮按钮（`data-qc-tr-ui`，不参与翻译），点击把选中文字发给 AI，
+  `dialog_translate_result.xml` 弹窗显示原文、译文（可选可滚动）、源→目标语言与模型名，可「复制译文」；菜单「翻译选中文字」为备用入口；
+  单次最多 3000 字
+- 实现：`core.TranslateConfig`（纯 Java：语言表、`resolveEndpoint` 地址归一化与非法协议拦截、`buildRequestBody` 请求拼装与转义、
+  `parseTranslations` 严格 JSON 字符串数组解析并兼容代码块 / 前后解释 / 单条纯文本 / 编号行兜底）；`TranslateStore`（配置与密钥加密存储）；
+  `AiTranslator`（OpenAI 兼容 `/chat/completions`，连接 15s / 读取 60s 超时，响应 2MB 上限，401/403/404/429/5xx/超时/证书/连接拒绝等中文错误提示）；
+  `PageTranslator` + `assets/qc_translate.js`（`WebViewCompat.addWebMessageListener("QCTranslate")` 仅主框架、来源 origin 与当前页面一致、
+  仅 http/https；每次顶层页面开始加载作废旧请求；密钥与网页正文不写日志）
+- 测试：`./gradlew qcSelfTest` 76/76 通过（新增 7 项 `TranslateConfig` 用例）；`./gradlew assembleRelease` 构建通过（versionCode 77 / versionName 1.4.0）；
+  翻译脚本用 Node + jsdom 模拟 DOM 测试覆盖整页收集/跳过、动态内容、还原重开、段落点译、划词「译」按钮、失败即停等场景全部通过；
+  本环境无 Android 模拟器 / 真机，WebView 真实注入与真实 AI 接口端到端冒烟未执行，真机自检清单见文档
+- 文档：新增 `docs/v1.4.0-ai-translate.md`；README 增补「AI 翻译」功能说明与关键类
+
 ## v1.3.2 (76)
 电脑模式手势改造版：**删除右键**，把「双击」从右键入口改成「双击按住并拖动光标下的可拖动元素（滑块、滚动条、拖拽手柄等）」。
 手机模式、单击、双指滚动/缩放、复制模式选字均保持不变，未新增第三方依赖。本版仍不包含正式 Release 签名（沿用调试证书）。

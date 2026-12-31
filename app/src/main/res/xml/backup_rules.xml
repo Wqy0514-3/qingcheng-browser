@@ -6,4 +6,6 @@
   为了彻底避免敏感数据离开设备，还是把整个文件排除掉。
 --><full-backup-content>
     <exclude domain="sharedpref" path="qc_forms.xml" />
+    <!-- v1.4.0：AI 翻译配置里的 API 密钥密文同样不参与备份 -->
+    <exclude domain="sharedpref" path="qc_translate.xml" />
 </full-backup-content>

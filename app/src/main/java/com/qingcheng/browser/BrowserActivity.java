@@ -146,6 +146,8 @@ public class BrowserActivity extends AppCompatActivity {
     private WebCapturePermission capturePermission;
 
     private Prefs prefs;
+    private TranslateStore translateStore;   // AI 翻译配置（v1.4.0）
+    private PageTranslator translator;       // 网页 AI 翻译桥（v1.4.0）
     private DeskMouse deskMouse;   // 电脑模式的触控板鼠标（手机模式完全不接管触摸）
 
     // 电脑版主文档统一由 DesktopHtml 在解析前置入桌面视口和桌面身份。
@@ -225,6 +227,7 @@ public class BrowserActivity extends AppCompatActivity {
         setContentView(R.layout.activity_browser);
 
         prefs = new Prefs(this);
+        translateStore = new TranslateStore(this);
         downloadManager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
 
         // 真正的网页容器马上要建起来了，首页那个「预热用」的隐藏 WebView 已经没用了。
@@ -605,6 +608,8 @@ public class BrowserActivity extends AppCompatActivity {
         webView.addJavascriptInterface(blobChannel, BlobChannel.JS_NAME);
         // 按网站记住账号/密码/手机号（页面提交时问一句，下次自动填写）
         formFill = new FormFill(this, webView, prefs);
+        // 网页 AI 翻译（v1.4.0）：受来源校验的消息通道 + 页面脚本
+        translator = new PageTranslator(this, webView, translateStore, prefs);
 
         // 长按图片 → 直接保存到下载目录（包括 blob:/data: 这种"看不见真实地址"的图片）
         webView.setOnLongClickListener(v -> handlePageLongPress());
@@ -676,6 +681,10 @@ public class BrowserActivity extends AppCompatActivity {
                 if (formFill != null) {
                     formFill.onPageStarted(url);
                 }
+                // v1.4.0：上一页的翻译状态作废，新页面加载完再按设置决定是否翻译
+                if (translator != null) {
+                    translator.onPageStarted(url);
+                }
                 // 新页面里还没有「记录鼠标位置」的脚本，重新装一次
                 if (deskMouse != null) {
                     deskMouse.onPageStarted();
@@ -745,6 +754,10 @@ public class BrowserActivity extends AppCompatActivity {
                 // 登录页：装上自动填写 + 提交时抓取账号密码的小脚本
                 if (formFill != null) {
                     formFill.onPageFinished();
+                }
+                // 翻译：注入网页翻译脚本，并按设置决定是否立刻开始实时翻译
+                if (translator != null) {
+                    translator.onPageFinished(url);
                 }
             }
 
@@ -1891,6 +1904,12 @@ public class BrowserActivity extends AppCompatActivity {
         // 一键返回搜索首页
         pm.getMenu().add("返回首页");
 
+        // v1.4.0：AI 翻译 —— 实时翻译开关 / 段落点译 / 翻译选中文字 / 翻译设置
+        pm.getMenu().add(translateStore.isRealtimeEnabled() ? "关闭实时翻译" : "开启实时翻译");
+        pm.getMenu().add(translator != null && translator.isTapMode() ? "关闭段落点译" : "开启段落点译");
+        pm.getMenu().add("翻译选中文字");
+        pm.getMenu().add("翻译设置");
+
         // 电脑版 / 手机版切换：菜单上直接显示"点了会变成什么"
         pm.getMenu().add(prefs.isDesktopMode() ? "切换到手机版" : "切换到电脑版");
 
@@ -2004,6 +2023,14 @@ public class BrowserActivity extends AppCompatActivity {
         addMenuRow(card, dialog, "前进", webView.canGoForward(), rowH, rowTextSize);
         addMenuRow(card, dialog, "刷新", true, rowH, rowTextSize);
         addMenuRow(card, dialog, "返回首页", true, rowH, rowTextSize);
+        // v1.4.0：AI 翻译
+        addMenuRow(card, dialog,
+                translateStore.isRealtimeEnabled() ? "关闭实时翻译" : "开启实时翻译", true, rowH, rowTextSize);
+        addMenuRow(card, dialog,
+                translator != null && translator.isTapMode() ? "关闭段落点译" : "开启段落点译",
+                true, rowH, rowTextSize);
+        addMenuRow(card, dialog, "翻译选中文字", true, rowH, rowTextSize);
+        addMenuRow(card, dialog, "翻译设置", true, rowH, rowTextSize);
         addMenuRow(card, dialog,
                 prefs.isDesktopMode() ? "切换到手机版" : "切换到电脑版", true, rowH, rowTextSize);
         // v1.0.42：复制模式只在电脑模式下才有（手机模式触摸全归网页，不需要这层手势）
@@ -2093,6 +2120,18 @@ public class BrowserActivity extends AppCompatActivity {
             webView.reload();
         } else if ("返回首页".equals(title)) {
             backToHome();
+        } else if ("开启实时翻译".equals(title)) {
+            enableRealtimeTranslate();
+        } else if ("关闭实时翻译".equals(title)) {
+            disableRealtimeTranslate();
+        } else if ("开启段落点译".equals(title)) {
+            enableTapTranslate();
+        } else if ("关闭段落点译".equals(title)) {
+            disableTapTranslate();
+        } else if ("翻译选中文字".equals(title)) {
+            translateSelectedText();
+        } else if ("翻译设置".equals(title)) {
+            startActivity(new Intent(this, TranslateSettingsActivity.class));
         } else if ("切换到手机版".equals(title) || "切换到电脑版".equals(title)) {
             toggleDesktopMode();
         } else if ("开启复制模式".equals(title)) {
@@ -2110,6 +2149,88 @@ public class BrowserActivity extends AppCompatActivity {
             applyFullscreenMode();
             Toast.makeText(this, "已退出全屏", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    // ============================================================
+    //  AI 翻译（v1.4.0）：功能菜单里的开关与动作
+    // ============================================================
+
+    /** 网页翻译通道在当前系统的 WebView 上能不能用 */
+    private boolean ensureTranslatorReady() {
+        if (translator != null && translator.isSupported()) {
+            return true;
+        }
+        Toast.makeText(this, "当前系统 WebView 内核太旧，不支持网页翻译，请先更新系统 WebView",
+                Toast.LENGTH_LONG).show();
+        return false;
+    }
+
+    /** 检查用户是否已经填好接口地址和模型；没填就引导去设置页 */
+    private boolean ensureTranslateConfigured() {
+        if (translateStore != null && translateStore.snapshot().isComplete()) {
+            return true;
+        }
+        QCDialog.confirm(this, "还没有配置 AI 翻译",
+                "翻译需要你自己接入 AI：填写接口地址、API 密钥和模型名称。\n"
+                        + "密钥只加密保存在本机，网页脚本拿不到；待翻译的文字会发送到你在设置里填写的接口地址。",
+                "去设置", "取消",
+                () -> startActivity(new Intent(this, TranslateSettingsActivity.class)), null);
+        return false;
+    }
+
+    /** 菜单：开启实时翻译（整页自动翻译） */
+    private void enableRealtimeTranslate() {
+        if (!ensureTranslatorReady() || !ensureTranslateConfigured()) {
+            return;
+        }
+        translateStore.setRealtimeEnabled(true);
+        if (translator != null) {
+            translator.syncWithSettings();
+        }
+        Toast.makeText(this, "已开启实时翻译", Toast.LENGTH_SHORT).show();
+    }
+
+    /** 菜单：关闭实时翻译，并把当前页面已经翻好的文字还原成原文 */
+    private void disableRealtimeTranslate() {
+        translateStore.setRealtimeEnabled(false);
+        if (translator != null) {
+            translator.syncWithSettings();
+        }
+        Toast.makeText(this, "已关闭实时翻译，已恢复原文", Toast.LENGTH_SHORT).show();
+    }
+
+    /** 菜单：开启段落点译（选择性翻译，点哪段翻哪段） */
+    private void enableTapTranslate() {
+        if (!ensureTranslatorReady() || !ensureTranslateConfigured()) {
+            return;
+        }
+        if (translator == null || !translator.isPageReady()) {
+            Toast.makeText(this, "页面还没有加载好，稍后再试", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        translator.setTapMode(true);
+        Toast.makeText(this,
+                "段落点译已开启：点网页上的任意一段文字，只翻译这一段；再点一下切回原文",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private void disableTapTranslate() {
+        if (translator != null) {
+            translator.setTapMode(false);
+        }
+        Toast.makeText(this, "段落点译已关闭", Toast.LENGTH_SHORT).show();
+    }
+
+    /** 菜单：翻译当前选中的文字，弹窗显示原文和译文 */
+    private void translateSelectedText() {
+        if (!ensureTranslatorReady() || !ensureTranslateConfigured()) {
+            return;
+        }
+        if (translator == null || !translator.isPageReady()) {
+            Toast.makeText(this, "页面还没有加载好，稍后再试", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        translator.translateSelection();
     }
 
     /**
@@ -3158,6 +3279,11 @@ public class BrowserActivity extends AppCompatActivity {
             deskMouse.setCopyMode(prefs.isDeskCopyMode());
         }
 
+        // v1.4.0：翻译设置可能在设置页改过（开关 / 语言），回到浏览页时自动生效
+        if (translator != null && prefs != null) {
+            translator.onResume();
+        }
+
         // 悬浮球的显示状态和透明度，可能在设置页改过
         applyFloatButtonStyle();
 
@@ -3322,6 +3448,11 @@ public class BrowserActivity extends AppCompatActivity {
         if (formFill != null) {
             formFill.detach();
             formFill = null;
+        }
+        // 移除网页翻译用的 WebMessage 监听（v1.4.0）
+        if (translator != null) {
+            translator.detach();
+            translator = null;
         }
         // 及时销毁 WebView，避免内存泄漏
         if (deskMouse != null) {

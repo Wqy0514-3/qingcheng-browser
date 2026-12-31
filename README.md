@@ -6,7 +6,7 @@
 
 单 Activity 风格、无广告 SDK、无统计上报，依赖只有 AndroidX 和 ZXing，**可以完全离线构建**。
 
-当前版本：**v1.3.2（versionCode 76）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
+当前版本：**v1.4.0（versionCode 77）** · 最低支持 Android 7.0 (API 24) · 目标 API 34
 
 [下载安装包](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) · [安装说明](#安装) · [更新日志](CHANGELOG.md) · [联系作者](#联系作者) · [开发商官网](https://www.myqykj.com/) · [许可证 GPL-3.0](LICENSE)
 
@@ -38,6 +38,28 @@
 - 多搜索引擎切换（`EnginesActivity`）+ 站内搜索（`SiteSearch`）
 - 可设为系统默认浏览器（`DefaultBrowserHelper`）
 - 网页自动深链与 Intent 兜底（`intent://` 处理）
+
+### AI 翻译（v1.4.0，用户自己接入 AI）
+- **不内置密钥、不绑定服务商**：自己填写 OpenAI 兼容接口的「接口地址 + API 密钥 + 模型名称」；
+  支持 Base URL 或完整 `/chat/completions` 地址，只填域名会自动补全（如 `https://api.deepseek.com` → `/v1/chat/completions`），
+  本机 / 局域网地址（Ollama 等）没写协议按 `http://` 处理；设置页有 DeepSeek / 通义千问 / 智谱 GLM / Kimi / OpenAI /
+  硅基流动 / Ollama 本地 7 个常用接口一键填入（只填地址和示例模型，密钥自己填）与「测试连接」
+- **实时翻译（整页）**：设置 → AI 翻译 里打开「实时翻译」开关，打开网页自动把整页文字翻成目标语言，
+  动态加载的新内容也会继续翻译；可选源语言 18 种（默认自动检测）、目标语言 17 种（默认简体中文）；
+  已是目标语言的文字自动跳过；关闭时把页面还原成原文
+- **网页菜单开关**：浏览页右下角悬浮按钮的菜单（以及全屏菜单）里都有「开启 / 关闭实时翻译」「开启 / 关闭段落点译」
+  「翻译选中文字」「翻译设置」，设置页和网页菜单改的是同一个开关
+- **选择性翻译**：
+  - **划词翻译**：在网页里选中文字，选区旁出现「译」悬浮按钮，点一下弹窗显示原文 + 译文，可一键复制；
+    菜单「翻译选中文字」是同一能力的备用入口
+  - **段落点译**：菜单开启后，点网页上的任意一段文字只翻译这一段并原地替换（淡青高亮），再点一下切回原文 / 译文；
+    链接、按钮、输入框照常点击，不会被拦
+- **隐私**：密钥用 Android Keystore + AES-256-GCM 加密存在本机（`qc_translate.xml` 不参与系统备份 / 换机迁移），
+  网页脚本通过受来源校验的 WebMessage 通道请求翻译、拿不到密钥；待翻译文字只发往用户自己填写的接口地址；
+  无痕浏览时不自动整页翻译（手动点译 / 划词仍可用）；不自带任何统计或代理
+- 实现说明：`core.TranslateConfig`（语言表 / 地址归一化 / 请求拼装 / 回复解析纯逻辑）、`TranslateStore`、`AiTranslator`（OpenAI 兼容
+  `/chat/completions`）、`PageTranslator` + `assets/qc_translate.js`（页面脚本）、`TranslateSettingsActivity`；
+  详见 [docs/v1.4.0-ai-translate.md](docs/v1.4.0-ai-translate.md)
 
 ### 安全与隐私
 - 本地零外发：没有统计、埋点、广告 SDK，书签 / 历史 / 设置只存在本机
@@ -119,18 +141,18 @@
 
 ## 安装
 
-支持 **Android 7.0（API 24）及以上**，安装包约 3.2 MB。
+支持 **Android 7.0（API 24）及以上**，安装包约 3.3 MB。
 
-1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.3.2.apk`
+1. 在手机上打开 [Releases](https://github.com/Wqy0514-3/qingcheng-browser/releases/latest) 页面，下载 `qingcheng-browser-v1.4.0.apk`
 2. 点击下载好的文件 → 系统提示「禁止安装未知来源应用」时，点「设置」把**允许安装未知应用**打开，再返回继续
 3. 安装完成，桌面出现「青橙浏览器」图标
 
-> 从 Releases 下载的包 SHA-256 为 `aeaa69cc0f80166cec51540481eef77b59f0b400f8553c5976a00d257c0fe9f4`。
+> 从 Releases 下载的包 SHA-256 为 `7b4c5ac3f4bef8bbb8c90e12f4102480198dd708dc0f003cb646bdb8b7e6ecf6`。
 > 校验方法：`certutil -hashfile 文件名 SHA256`（Windows）或 `sha256sum 文件名`（macOS/Linux）。
 
 ### 微信下载的安装包变成 `.apk.1` 怎么装
 
-用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.3.2.apk.1` —— 微信给后缀偷偷加了个 `.1`，
+用微信接收 APK 后，文件名会变成 `qingcheng-browser-v1.4.0.apk.1` —— 微信给后缀偷偷加了个 `.1`，
 目的是防止「点一下就直接安装」。系统按后缀认不出这是安装包，所以点了没反应、或者提示打不开。
 **文件内容完全没坏，青橙浏览器可以直接装它，不需要改名。**
 
@@ -142,7 +164,7 @@
 1. 微信里打开这个文件 → 右上角「···」→ **「用其他应用打开」**
    （有的微信版本是点文件后底部直接出现「其他应用打开」）
 2. 在列表里选 **青橙浏览器**
-3. 青橙会把文件还原成 `qingcheng-browser-v1.3.2.apk` 并复制到自己的缓存，
+3. 青橙会把文件还原成 `qingcheng-browser-v1.4.0.apk` 并复制到自己的缓存，
    然后直接拉起系统安装界面
 4. 第一次会弹「需要授权」——点「去开启」，允许「青橙浏览器」安装未知来源的应用，返回后即开始安装
 
@@ -217,11 +239,11 @@ qingcheng-browser/
 │   ├── build.gradle                    # 模块配置：包名、版本号、依赖、qcSelfTest 任务
 │   ├── src/main/
 │   │   ├── AndroidManifest.xml         # 权限、FileProvider、Activity 声明
-│   │   ├── assets/                     # docx_view.html + mammoth（docx 渲染）
-│   │   ├── java/com/qingcheng/browser/ # 53 个类，约 1.85 万行
-│   │   │   └── core/                   # 14 个纯 Java 类（不依赖 Android，可桌面 JVM 自测）
+│   │   ├── assets/                     # docx_view.html + mammoth（docx 渲染）、qc_translate.js（网页翻译脚本）
+│   │   ├── java/com/qingcheng/browser/ # 58 个类（v1.4.0 新增翻译 5 个类），约 2 万行
+│   │   │   └── core/                   # 15 个纯 Java 类（不依赖 Android，可桌面 JVM 自测）
 │   │   └── res/                        # 布局、图标、字符串
-│   └── src/test/java/com/qingcheng/browser/QCSelfTest.java  # 零依赖自测（69 项，./gradlew qcSelfTest）
+│   └── src/test/java/com/qingcheng/browser/QCSelfTest.java  # 零依赖自测（76 项，./gradlew qcSelfTest）
 ├── gradle/wrapper/                     # Gradle 8.10.2 wrapper
 ├── release/                            # 编译好的安装包
 ├── server/                             # 自建「上传即发布」服务（可选，已脱敏）
@@ -249,6 +271,10 @@ qingcheng-browser/
 | `UrlSafety` | URL scheme、来源、同源与安全来源判断的公共小工具 |
 | `DownloadStore` / `DownloadsActivity` | 下载记录与下载管理页 |
 | `Prefs` | 全部本地设置与历史记录（异步写，历史记录上限 500 条） |
+| `TranslateStore` / `core.TranslateConfig` | AI 翻译配置（加密密钥、开关、语言、接口地址、模型名）与纯逻辑（语言表、地址归一化、请求拼装、回复解析） |
+| `AiTranslator` | OpenAI 兼容 `/chat/completions` 请求（后台线程、超时、错误中文化） |
+| `PageTranslator` / `assets/qc_translate.js` | 网页 AI 翻译：WebMessage 来源校验通道、整页实时翻译、段落点译、划词「译」按钮、译文弹窗 |
+| `TranslateSettingsActivity` | AI 翻译设置页：接口地址 / API 密钥 / 模型名称 / 常用接口快捷填入 / 语言 / 测试连接 |
 
 ---
 
@@ -272,8 +298,10 @@ qingcheng-browser/
 - 电脑模式的触控板是「合成输入」，个别网站的 `<select>` 下拉、富文本编辑器可能需要切到手机模式
 - 表单记忆只存本机、不同步：密码用 Android Keystore + AES-256-GCM 加密（已排除系统自动备份），
   但只在 https（或 localhost）顶层页面可用，旧版 WebView（< 88）不支持自动填充；仍不建议把它当唯一的密码库
-- 自动化测试只有 `./gradlew qcSelfTest` 的 69 项纯 Java 自测（覆盖 `core/` 纯逻辑：ZipGuard、PDF/图片预算、更新策略、FormBook 迁移、重定向策略、BlobCodec、状态机等）；
-  涉及 WebView / 系统 API 的部分仍需靠模拟器或真机手工冒烟（v1.3.0 模拟器回归记录见 `docs/v1.3.0-architecture-split-tests.md`，v1.3.1 见 `docs/v1.3.1-desktop-fix.md`，v1.3.2 见 `docs/v1.3.2-drag-element.md`）
+- AI 翻译需要系统 WebView 支持 `WEB_MESSAGE_LISTENER`（一般 WebView 88+）；翻译质量取决于你自己选择的模型；图片里的文字、
+  `<canvas>` 绘制的文字、`<iframe>` 里的内容不会被翻译；单段超过 4000 字符的文字节点会跳过；划词单次最多 3000 字
+- 自动化测试只有 `./gradlew qcSelfTest` 的 76 项纯 Java 自测（覆盖 `core/` 纯逻辑：ZipGuard、PDF/图片预算、更新策略、FormBook 迁移、重定向策略、BlobCodec、状态机、翻译配置解析等）；
+  网页翻译脚本另有 Node + jsdom 模拟 DOM 测试；涉及 WebView / 系统 API 的部分仍需靠模拟器或真机手工冒烟（v1.3.0 模拟器回归记录见 `docs/v1.3.0-architecture-split-tests.md`，v1.3.1 见 `docs/v1.3.1-desktop-fix.md`，v1.3.2 见 `docs/v1.3.2-drag-element.md`，v1.4.0 见 `docs/v1.4.0-ai-translate.md`）
 
 ---
 

@@ -13,6 +13,7 @@ import com.qingcheng.browser.core.ImageBudget;
 import com.qingcheng.browser.core.ImageHtml;
 import com.qingcheng.browser.core.PdfBudget;
 import com.qingcheng.browser.core.PreviewRedirectPolicy;
+import com.qingcheng.browser.core.TranslateConfig;
 import com.qingcheng.browser.core.UpdatePolicy;
 import com.qingcheng.browser.core.ZipGuard;
 
@@ -147,6 +148,7 @@ public final class QCSelfTest {
         testDeskStateMachine();
         testDesktopSpec();
         testDesktopFingerprint();
+        testTranslateConfig();
 
         System.out.println("====================================================");
         System.out.println("QCSelfTest TOTAL=" + total + " PASSED=" + passed + " FAILED=" + (total - passed));
@@ -1050,6 +1052,131 @@ public final class QCSelfTest {
             check(out.indexOf("<script") >= headEnd, "脚本插在 head 之后");
             check(out.endsWith("</body></html>"), "原内容保留");
             eq(null, DesktopFingerprint.injectIntoHtml(null), "null 安全");
+        });
+    }
+
+    // ============================================================
+    //  15) TranslateConfig（v1.4.0 AI 翻译纯逻辑）
+    // ============================================================
+
+    private static void testTranslateConfig() {
+        test("TranslateConfig.语言表", () -> {
+            eq("auto", TranslateConfig.SOURCE_LANGUAGES[0].code, "源语言第一个是自动检测");
+            eq("自动检测", TranslateConfig.SOURCE_LANGUAGES[0].label, "自动检测显示名");
+            boolean hasAuto = false;
+            for (TranslateConfig.Language l : TranslateConfig.TARGET_LANGUAGES) {
+                if ("auto".equals(l.code)) {
+                    hasAuto = true;
+                }
+            }
+            check(!hasAuto, "目标语言不能选自动检测");
+            eq("zh-CN", TranslateConfig.target("auto").code, "目标语言传 auto 回退成简体中文");
+            eq("zh-CN", TranslateConfig.target("不存在").code, "未知目标语言回退成简体中文");
+            eq("zh-CN", TranslateConfig.find("不存在").code, "未知源语言回退成简体中文");
+            eq("auto", TranslateConfig.find("auto").code, "auto 原样返回");
+            eq("English", TranslateConfig.find("en").promptName, "英文 prompt 名");
+            eq("简体中文", TranslateConfig.labelOf("zh-CN"), "labelOf");
+            eq(TranslateConfig.SOURCE_LANGUAGES.length, TranslateConfig.sourceLabels().length, "源语言标签数量");
+            eq(TranslateConfig.TARGET_LANGUAGES.length, TranslateConfig.targetLabels().length, "目标语言标签数量");
+        });
+        test("TranslateConfig.接口地址归一化", () -> {
+            eq("", TranslateConfig.resolveEndpoint(null), "null");
+            eq("", TranslateConfig.resolveEndpoint("   "), "空白");
+            eq("", TranslateConfig.resolveEndpoint("javascript:alert(1)"), "非 http 协议拒绝");
+            eq("", TranslateConfig.resolveEndpoint("ftp://example.com/v1"), "ftp 拒绝");
+            eq("", TranslateConfig.resolveEndpoint("https://exa mple.com"), "含空格拒绝");
+            eq("", TranslateConfig.resolveEndpoint("https://"), "无主机拒绝");
+            eq("https://api.deepseek.com/v1/chat/completions",
+                    TranslateConfig.resolveEndpoint("https://api.deepseek.com"), "只填域名补 /v1/chat/completions");
+            eq("https://api.deepseek.com/v1/chat/completions",
+                    TranslateConfig.resolveEndpoint("  https://api.deepseek.com/v1/  "), "带 /v1 和首尾空格");
+            eq("https://api.deepseek.com/v1/chat/completions",
+                    TranslateConfig.resolveEndpoint("https://api.deepseek.com/v1/chat/completions"),
+                    "完整地址原样保留");
+            eq("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+                    TranslateConfig.resolveEndpoint("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+                    "通义千问 compatible-mode");
+            eq("https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                    TranslateConfig.resolveEndpoint("https://open.bigmodel.cn/api/paas/v4"),
+                    "智谱 v4");
+            eq("http://192.168.1.5:11434/v1/chat/completions",
+                    TranslateConfig.resolveEndpoint("http://192.168.1.5:11434/v1"),
+                    "局域网 http 保留");
+            eq("http://192.168.1.5:11434/v1/chat/completions",
+                    TranslateConfig.resolveEndpoint("192.168.1.5:11434/v1"),
+                    "局域网没写协议按 http");
+            eq("http://localhost:11434/v1/chat/completions",
+                    TranslateConfig.resolveEndpoint("localhost:11434/v1"),
+                    "localhost 按 http");
+            eq("https://example.com/v1/chat/completions",
+                    TranslateConfig.resolveEndpoint("example.com/v1/chat/completions?x=1#y"),
+                    "公网没写协议按 https，并去掉查询串/锚点");
+        });
+        test("TranslateConfig.请求体拼装与转义", () -> {
+            List<String> texts = new ArrayList<>();
+            texts.add("你好");
+            texts.add("世界");
+            String body = TranslateConfig.buildRequestBody("deepseek-chat", "auto", "zh-CN", texts);
+            check(body.contains("\"model\":\"deepseek-chat\""), "模型名");
+            check(body.contains("\"stream\":false"), "非流式");
+            check(body.contains("Simplified Chinese"), "目标语言英文名");
+            check(body.contains("automatically detected source language"), "自动检测源语言描述");
+            check(body.contains("Output ONLY a JSON array of strings"), "要求只输出 JSON 数组");
+            // 待翻译文字本身是 JSON 数组，作为 user content 字符串再转义一次
+            check(body.contains("[\\\"你好\\\",\\\"世界\\\"]"), "待翻译文字作为 JSON 数组整体转义: " + body);
+            eq("\"a\\\"b\\\\c\\nd\"", TranslateConfig.jsonQuote("a\"b\\c\nd"), "jsonQuote 转义");
+            eq("\"\\u0001\"", TranslateConfig.jsonQuote(String.valueOf((char) 1)), "jsonQuote 控制字符");
+        });
+        test("TranslateConfig.解析纯数组与代码块", () -> {
+            List<String> a = TranslateConfig.parseTranslations("[\"你好\",\"世界\"]", 2);
+            check(a != null, "应解析成功");
+            eqNum(2, a.size(), "条数");
+            eq("你好", a.get(0), "第 1 条");
+            eq("世界", a.get(1), "第 2 条");
+
+            List<String> b = TranslateConfig.parseTranslations(
+                    "```json\n[\"Hello\",\"World\"]\n```", 2);
+            check(b != null, "代码块应解析成功");
+            eq("Hello", b.get(0), "代码块第 1 条");
+            eq("World", b.get(1), "代码块第 2 条");
+
+            List<String> c = TranslateConfig.parseTranslations(
+                    "Here is the translation:\n[\"一\", \"二\"]\nHope it helps", 2);
+            check(c != null, "前后有解释文字也能截取数组");
+            eq("二", c.get(1), "第 2 条");
+        });
+        test("TranslateConfig.解析转义与括号", () -> {
+            List<String> a = TranslateConfig.parseTranslations(
+                    "[\"He said: \\\"Hi\\\"\\nThen left [1].\", \"\\u4e2d\\u6587\"]", 2);
+            check(a != null, "应解析成功");
+            eq("He said: \"Hi\"\nThen left [1].", a.get(0), "引号换行与方括号");
+            eq("中文", a.get(1), "\\uXXXX 解码");
+
+            List<String> b = TranslateConfig.parseTranslations("[\"one\",\"two\",\"three\"]", 2);
+            check(b != null && b.size() == 2, "多于期望条数时取前 expected 条");
+
+            eq(null, TranslateConfig.parseTranslations("[\"only one\"]", 2), "条数不够返回 null");
+            eq(null, TranslateConfig.parseTranslations("[]", 1), "空数组不是译文");
+            eq(null, TranslateConfig.parseTranslations("[123, \"x\"]", 2), "非字符串元素失败");
+            eq(null, TranslateConfig.parseTranslations(null, 1), "null 输入");
+            eq(null, TranslateConfig.parseTranslations("   ", 1), "空白输入");
+        });
+        test("TranslateConfig.解析兜底（单条纯文本 / 按行编号）", () -> {
+            List<String> one = TranslateConfig.parseTranslations("你好，世界！", 1);
+            check(one != null && one.size() == 1, "单条纯文本直接当译文");
+            eq("你好，世界！", one.get(0), "单条内容");
+
+            List<String> quoted = TranslateConfig.parseTranslations("\"你好\"", 1);
+            check(quoted != null, "单条带引号");
+            eq("你好", quoted.get(0), "去掉首尾引号");
+
+            List<String> lines = TranslateConfig.parseTranslations("1. 第一段\n2) 第二段\n3、第三段", 3);
+            check(lines != null && lines.size() == 3, "按行编号兜底");
+            eq("第一段", lines.get(0), "行 1");
+            eq("第二段", lines.get(1), "行 2");
+            eq("第三段", lines.get(2), "行 3");
+
+            eq(null, TranslateConfig.parseTranslations("1. 只有一段\n2. 多出来", 3), "行数不够返回 null");
         });
     }
 }

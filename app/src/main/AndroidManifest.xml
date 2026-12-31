@@ -244,6 +244,13 @@
             android:name=".EnginesActivity"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
+        <!-- v1.4.0：AI 翻译设置（用户自己填接口地址、API 密钥、模型名称） -->
+        <activity
+            android:name=".TranslateSettingsActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:label="AI 翻译设置"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
         <!-- 关于青橙页：从「设置 → 关于 → 关于青橙」进来 -->
         <activity
             android:name=".AboutActivity"

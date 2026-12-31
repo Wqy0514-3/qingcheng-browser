@@ -48,6 +48,8 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
+import com.qingcheng.browser.core.TranslateConfig;
+
 import java.io.File;
 import java.util.List;
 
@@ -69,6 +71,7 @@ public class MainActivity extends AppCompatActivity {
     private int currentTab = TAB_HOME;
 
     private Prefs prefs;                 // 本地数据仓库
+    private TranslateStore translateStore;   // AI 翻译配置（v1.4.0）
 
     // 页面容器
     private View pageHome, pageMiniApp, pageSettings;
@@ -90,6 +93,10 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvDownloadCount;
     private TextView tvDefaultBrowser;
     private TextView tvEngineValue, tvHistoryCount;
+    // AI 翻译（v1.4.0）
+    private SwitchCompat switchRealtimeTranslate;
+    private TextView tvTranslateSource, tvTranslateTarget, tvTranslateSummary;
+    private boolean suppressRealtimeSwitch;
 
     // 小程序页控件
     private LinearLayout miniAppList, miniAppEmpty;
@@ -117,6 +124,7 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
 
         prefs = new Prefs(this);
+        translateStore = new TranslateStore(this);
         FaviconLoader.init(this);   // 准备网站图标的磁盘缓存目录
 
         // ---------- 找到所有需要操作的控件 ----------
@@ -143,6 +151,10 @@ public class MainActivity extends AppCompatActivity {
         tvDefaultBrowser = findViewById(R.id.tv_default_browser);
         tvEngineValue = findViewById(R.id.tv_engine_value);
         tvHistoryCount = findViewById(R.id.tv_history_count);
+        switchRealtimeTranslate = findViewById(R.id.switch_realtime_translate);
+        tvTranslateSource = findViewById(R.id.tv_translate_source);
+        tvTranslateTarget = findViewById(R.id.tv_translate_target);
+        tvTranslateSummary = findViewById(R.id.tv_translate_summary);
 
         miniAppList = findViewById(R.id.miniapp_list);
         miniAppEmpty = findViewById(R.id.miniapp_empty);
@@ -229,6 +241,7 @@ public class MainActivity extends AppCompatActivity {
             applyRecentVisibility();
             refreshEngineValue();
             updateHistoryCount();
+            syncTranslateSettings();
         }
         // 有下载完、等着安装的新版本包（比如刚授权完"安装未知应用"回来），
         // 回到界面就自动弹出安装，不用再去下载管理里手动点
@@ -360,6 +373,7 @@ public class MainActivity extends AppCompatActivity {
             switchFullscreen.setChecked(prefs.isFullscreenMode());
             refreshFloatAlphaValue();
             refreshCounts();
+            syncTranslateSettings();
             // 用户可能刚在系统弹窗里同意设为默认浏览器，回来后要更新显示
             refreshDefaultBrowserValue();
         } else if (tab == TAB_HOME && pendingUpdate != null && !updatePromptShown) {
@@ -1039,6 +1053,9 @@ public class MainActivity extends AppCompatActivity {
                     Toast.LENGTH_SHORT).show();
         });
 
+        // ===== AI 翻译（v1.4.0）=====
+        setupTranslateRows();
+
         // 电脑版浏览开关（切换入口放在设置里）
         switchDesktop.setChecked(prefs.isDesktopMode());
         switchDesktop.setOnCheckedChangeListener((btn, checked) -> {
@@ -1092,6 +1109,116 @@ public class MainActivity extends AppCompatActivity {
                             Toast.makeText(this, "缓存已清除", Toast.LENGTH_SHORT).show();
                         })
                         .show());
+    }
+
+    // ============================================================
+    //  AI 翻译设置（v1.4.0）
+    // ============================================================
+
+    /** 绑定 AI 翻译分区的开关、语言选择和接口设置入口 */
+    private void setupTranslateRows() {
+        // 实时翻译总开关：没配置 AI 时不让打开，直接引导去填地址/密钥/模型
+        switchRealtimeTranslate.setOnCheckedChangeListener((btn, checked) -> {
+            if (suppressRealtimeSwitch) {
+                return;
+            }
+            if (checked && !translateStore.snapshot().isComplete()) {
+                suppressRealtimeSwitch = true;
+                switchRealtimeTranslate.setChecked(false);
+                suppressRealtimeSwitch = false;
+                translateStore.setRealtimeEnabled(false);
+                QCDialog.confirm(this, "还没有配置 AI 翻译",
+                        "实时翻译需要你自己接入 AI：先填写接口地址、API 密钥和模型名称。\n"
+                                + "密钥只加密保存在本机，网页脚本拿不到；待翻译的文字会发送到你在设置里填的接口地址。",
+                        "去设置", "取消",
+                        () -> startActivity(new Intent(this, TranslateSettingsActivity.class)), null);
+                return;
+            }
+            translateStore.setRealtimeEnabled(checked);
+            Toast.makeText(this, checked
+                            ? "已开启实时翻译：打开网页会自动翻译整页"
+                            : "已关闭实时翻译",
+                    Toast.LENGTH_SHORT).show();
+        });
+
+        // 源语言
+        findViewById(R.id.row_translate_source).setOnClickListener(v -> {
+            String[] labels = TranslateConfig.sourceLabels();
+            int checked = 0;
+            String cur = translateStore.getSourceCode();
+            for (int i = 0; i < TranslateConfig.SOURCE_LANGUAGES.length; i++) {
+                if (TranslateConfig.SOURCE_LANGUAGES[i].code.equals(cur)) {
+                    checked = i;
+                    break;
+                }
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("网页原文是什么语言")
+                    .setSingleChoiceItems(labels, checked, (d, which) -> {
+                        translateStore.setSourceCode(TranslateConfig.SOURCE_LANGUAGES[which].code);
+                        refreshTranslateValues();
+                        Toast.makeText(this, "源语言：" + TranslateConfig.SOURCE_LANGUAGES[which].label,
+                                Toast.LENGTH_SHORT).show();
+                        d.dismiss();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        });
+
+        // 目标语言
+        findViewById(R.id.row_translate_target).setOnClickListener(v -> {
+            String[] labels = TranslateConfig.targetLabels();
+            int checked = 0;
+            String cur = translateStore.getTargetCode();
+            for (int i = 0; i < TranslateConfig.TARGET_LANGUAGES.length; i++) {
+                if (TranslateConfig.TARGET_LANGUAGES[i].code.equals(cur)) {
+                    checked = i;
+                    break;
+                }
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("翻译成什么语言")
+                    .setSingleChoiceItems(labels, checked, (d, which) -> {
+                        translateStore.setTargetCode(TranslateConfig.TARGET_LANGUAGES[which].code);
+                        refreshTranslateValues();
+                        Toast.makeText(this, "翻译成：" + TranslateConfig.TARGET_LANGUAGES[which].label,
+                                Toast.LENGTH_SHORT).show();
+                        d.dismiss();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        });
+
+        // AI 接口设置（接口地址 / API 密钥 / 模型名称 / 测试连接）
+        findViewById(R.id.row_translate_settings).setOnClickListener(v ->
+                startActivity(new Intent(this, TranslateSettingsActivity.class)));
+    }
+
+    /** 把翻译设置里的最新值同步到设置页控件上（不触发开关的变更提示） */
+    private void syncTranslateSettings() {
+        if (translateStore == null || switchRealtimeTranslate == null) {
+            return;
+        }
+        suppressRealtimeSwitch = true;
+        switchRealtimeTranslate.setChecked(translateStore.isRealtimeEnabled());
+        suppressRealtimeSwitch = false;
+        refreshTranslateValues();
+    }
+
+    /** 刷新 AI 翻译分区右边显示的语言和配置状态 */
+    private void refreshTranslateValues() {
+        if (translateStore == null) {
+            return;
+        }
+        if (tvTranslateSource != null) {
+            tvTranslateSource.setText(TranslateConfig.labelOf(translateStore.getSourceCode()));
+        }
+        if (tvTranslateTarget != null) {
+            tvTranslateTarget.setText(TranslateConfig.target(translateStore.getTargetCode()).label);
+        }
+        if (tvTranslateSummary != null) {
+            tvTranslateSummary.setText(translateStore.summary());
+        }
     }
 
     /** 刷新设置页里"悬浮按钮透明度"右边显示的百分比 */
